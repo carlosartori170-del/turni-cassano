@@ -2755,9 +2755,8 @@ function intestazioneGiornoPdf(g,dati){
   if(dati.categoria!=='ortofrutta')return base;
   const colli=dati.previsioniPdf?.[g.data];
   const v=dati.obiettiviVentilazione19?.[g.data];
-  const obiettivo=v?.colli!=null?'Obiettivo ore 19: '+v.colli.toLocaleString('it-IT')+' colli':'Obiettivo ore 19: non disponibile';
-  const dettaglio=v?'09–19: '+v.ore.toLocaleString('it-IT',{maximumFractionDigits:2})+' h-persona'+(v.standard?' × '+v.standard+' colli/h':''):'';
-  return base+'\n'+(colli==null?'Prev. non inserita':'Prev. '+colli.toLocaleString('it-IT')+' colli')+'\n'+obiettivo+(dettaglio?'\n'+dettaglio:'');
+  const obiettivo='Obiettivo ore 19:\n'+(v?.colli!=null?v.colli.toLocaleString('it-IT')+' colli':'Non disponibile');
+  return base+'\n'+(colli==null?'Prev. non inserita':'Prev. '+colli.toLocaleString('it-IT')+' colli')+'\n'+obiettivo;
 }
 const APPALTO_PDF_CARATTERI={};
 let APPALTO_PDF_ANTEPRIMA=null;
