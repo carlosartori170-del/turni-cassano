@@ -1,0 +1,111 @@
+// Gestione operativa Ortofrutta: nessuna scrittura su turni, produzione o assenze ufficiali.
+let OPS_OF=null,OPS_OF_RICHIESTA=0;
+const OPS_OF_STATI={presente:'Presente',non_presentato:'Non presentato',malattia:'Malattia',assente:'Assente',parziale:'Disponibilità parziale'};
+function opsEscape(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function opsOggi(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function opsOreFascia(r){if(!r.inizio||!r.fine)return 0;const a=orarioAMinuti(r.inizio),b=orarioAMinuti(r.fine);return a==null||b==null||a===b?0:((b-a+1440)%1440)/60;}
+function opsChiaveAttivita(r){return r.id_catalogo_programmazione?'c:'+r.id_catalogo_programmazione:'a:'+(r.id_attivita??'altro');}
+function opsPersone(fonte){
+  const m=new Map();
+  for(const r of fonte.righe||[]){const k=r.id_dipendente!=null?'id:'+r.id_dipendente:'nome:'+r.nome;if(!m.has(k))m.set(k,{chiave:k,nome:r.nome||'Nominativo da verificare',attivita:new Map()});const p=m.get(k),ak=opsChiaveAttivita(r);if(!p.attivita.has(ak))p.attivita.set(ak,{chiave:ak,id:r.id_attivita,nome:r.attivita||'Attività da verificare',ore:0});p.attivita.get(ak).ore+=opsOreFascia(r);}
+  return [...m.values()].sort((a,b)=>a.nome.localeCompare(b.nome,'it'));
+}
+function opsDisponibilitaDefault(fonte,p){return{stato:fonte.assenze?.[p.chiave]?'assente':'presente',ore:{}};}
+function calcolaGestioneGiornataOF(fonte,disponibilita,colli){
+  const persone=opsPersone(fonte),attivita=new Map(),errori=[];
+  const v=Number(fonte.obiettivoVent),target=Number(fonte.obiettivoReparto),q=colli==null?null:Number(colli),teoriche=q!=null&&v>0?q/v:null;
+  const cfg=fonte.config||{},extra=cfg.ortofrutta||{},n=x=>x==null||x===''?null:Number(x);
+  const budget=new Map([[15,teoriche],[14,n(cfg.ricevimento?.[fonte.giorno])],[16,teoriche==null||fonte.percLeg==null?null:teoriche*Number(fonte.percLeg)/100],[Number(fonte.idNavetta),teoriche==null||fonte.percNav==null?null:teoriche*Number(fonte.percNav)/100],[19,teoriche==null||n(extra.percentualePulizie)==null?null:teoriche*n(extra.percentualePulizie)/100],[21,n(extra.oreAllestimento)],[31,n(extra.oreGestione)]]);
+  const nomi=[[15,'Ventilazione'],[14,'Ricevimento'],[16,'Legaggio'],[Number(fonte.idNavetta),'Navetta'],[19,'Pulizie'],[21,'Allestimento sala'],[31,'Coordinamento / gestione reparto'],[18,'Formazione']];
+  nomi.filter(([id])=>id>0).forEach(([id,nome])=>attivita.set('a:'+id,{chiave:'a:'+id,id,nome,programmate:0,disponibili:0,budget:budget.get(id)??null}));
+  let mancanti=0;
+  for(const p of persone){const disp=disponibilita[p.chiave]||opsDisponibilitaDefault(fonte,p),stato=disp.stato||'presente';if(!Object.hasOwn(OPS_OF_STATI,stato))errori.push('Stato non valido per '+p.nome);if(stato!=='presente')mancanti++;
+    for(const a of p.attivita.values()){
+      if(!attivita.has(a.chiave))attivita.set(a.chiave,{chiave:a.chiave,id:a.id,nome:a.nome,programmate:0,disponibili:0,budget:null});
+      let ore=a.ore;
+      if(['assente','malattia','non_presentato'].includes(stato))ore=0;
+      if(stato==='parziale'){const raw=disp.ore?.[a.chiave];ore=raw==null||raw===''?a.ore:Number(raw);if(!Number.isFinite(ore)||ore<0||ore>a.ore){errori.push('Ore disponibili non valide per '+p.nome+' · '+a.nome);ore=a.ore;}}
+      const tot=attivita.get(a.chiave);tot.programmate+=a.ore;tot.disponibili+=ore;
+    }
+  }
+  const righe=[...attivita.values()].map(a=>({...a,assenti:a.programmate-a.disponibili,delta:a.budget==null?null:a.disponibili-a.budget}));
+  const escl=!!extra.escludiFormazione,operative=righe.filter(a=>!(escl&&a.id===18)),oreTotali=righe.reduce((t,a)=>t+a.disponibili,0),oreOperative=operative.reduce((t,a)=>t+a.disponibili,0),massimo=q!=null&&target>0?q/target:null;
+  const budgetIncompleti=operative.filter(a=>a.budget==null&&a.programmate>0),sommaBudget=operative.reduce((t,a)=>t+(a.budget??a.disponibili),0);
+  return{righe,persone,mancanti,errori,oreTotali,oreOperative,massimo,prod:q!=null&&oreOperative>0?q/oreOperative:null,ridurre:massimo==null?null:Math.max(0,oreOperative-massimo),margine:massimo==null?null:Math.max(0,massimo-oreOperative),sommaBudget,budgetIncompleti,esuberoBudget:massimo==null?null:Math.max(0,sommaBudget-massimo),formazioneEsclusa:escl};
+}
+async function renderGestioneGiornataOF(){
+  const data=OPS_OF?.data||opsOggi();
+  document.getElementById('mc').innerHTML=`<div class="card"><div class="ct">Gestione giornata Ortofrutta</div><p>Colli e disponibilità del personale per il ciclo di lavoro della data scelta, compresa la continuazione dopo mezzanotte.</p><div class="brow"><label>Giornata <input type="date" id="ops-data" value="${data}" onchange="cambiaDataGestioneOF(this.value)"></label><button class="btn bo" onclick="caricaGestioneGiornataOF(document.getElementById('ops-data').value)">Ricarica giornata salvata</button></div></div><div id="ops-content"></div>`;
+  await caricaGestioneGiornataOF(data);
+}
+async function cambiaDataGestioneOF(data){if(OPS_OF?.dirty&&!confirm('Cambiare giornata senza salvare le modifiche operative?')){document.getElementById('ops-data').value=OPS_OF.data;return;}await caricaGestioneGiornataOF(data,true);}
+async function opsLeggiFonte(data){
+  const settimana=lunediSettimana(data),giorno=Math.round((new Date(data+'T12:00:00')-new Date(settimana+'T12:00:00'))/86400000);
+  const [testata,turni,prev,ob,quote,reparto]=await Promise.all([
+    sb.from('SettimaneCassano').select('Configurazione,AggiornatoIl').eq('Lunedi',settimana).eq('ID_Magazzino',1).maybeSingle(),
+    sb.from('TurniCassanoPianificati').select('UID,ID_Dipendente,NomeOrigine,ID_Reparto,ID_Attivita,ID_CatalogoProgrammazione,AttivitaOrigine,RepartoOrigine,OraInizio,OraFine,Tipo,GiornoIndice',{count:'exact'}).eq('Settimana',settimana).eq('GiornoIndice',giorno).eq('ID_Reparto',2).order('UID').limit(1000),
+    sb.from('PrevisioneColliOrtofrutta').select('ColliPrevisti').eq('Data',data).maybeSingle(),
+    sb.from('ObiettiviAttivitaOrtofrutta').select('ObiettivoColliOra').eq('ID_Attivita',15).maybeSingle(),
+    sb.from('ParametriOrtofrutta').select('PercentualeLegaggio,PercentualeNavetta').eq('ID',1).maybeSingle(),
+    sb.from('ObiettiviReparto').select('ObiettivoColliOra').eq('ID_Magazzino',1).eq('ID_Reparto',2).maybeSingle()
+  ]);
+  for(const r of [testata,turni,prev,ob,quote,reparto])if(r.error)throw new Error(r.error.message);
+  if(!testata.data)throw new Error('Nessuna settimana salvata per questa data. Prepara e salva il programma prima di aprire la gestione giornata.');
+  if(turni.data.length!==(turni.count??turni.data.length))throw new Error('Programmazione incompleta: impossibile elaborare tutte le fasce.');
+  if(!testata.data.Configurazione)throw new Error('Configurazione della settimana non disponibile.');
+  const ids=[...new Set(turni.data.map(t=>t.ID_Dipendente).filter(x=>x!=null))];
+  const ass=ids.length?await sb.from('Assenze').select('ID_Dipendente,TipoAssenza').eq('Data',data).in('ID_Dipendente',ids):{data:[]};if(ass.error)throw new Error(ass.error.message);
+  const attivi=new Set(DIPENDENTI.map(d=>String(d.ID_Dipendente))),inizioCorrente=lunediSettimana(opsOggi());
+  const righe=turni.data.filter(t=>!['riposo','non_programmato'].includes(t.Tipo)&&t.OraInizio&&t.OraFine&&(settimana<inizioCorrente||t.ID_Dipendente==null||attivi.has(String(t.ID_Dipendente)))).map(t=>({uid:t.UID,id_dipendente:t.ID_Dipendente,nome:t.NomeOrigine,id_reparto:2,id_attivita:t.ID_Attivita,id_catalogo_programmazione:t.ID_CatalogoProgrammazione,attivita:t.AttivitaOrigine,reparto:t.RepartoOrigine,inizio:t.OraInizio.slice(0,5),fine:t.OraFine.slice(0,5),tipo:t.Tipo,giorno}));
+  return{settimana,giorno,righe,config:structuredClone(testata.data.Configurazione),obiettivoVent:ob.data?.ObiettivoColliOra??null,obiettivoReparto:reparto.data?.ObiettivoColliOra??null,percLeg:quote.data?.PercentualeLegaggio??null,percNav:quote.data?.PercentualeNavetta??null,idNavetta:ID_ATTIVITA_NAVETTA,colliPrevisti:prev.data?.ColliPrevisti??null,programmaAggiornatoIl:testata.data.AggiornatoIl,catturataIl:new Date().toISOString(),assenze:Object.fromEntries((ass.data||[]).map(a=>['id:'+a.ID_Dipendente,a.TipoAssenza||'Assenza registrata']))};
+}
+async function caricaGestioneGiornataOF(data,confermato=false){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(data||''))return;
+  if(!confermato&&OPS_OF?.dirty&&!confirm('Ricaricare senza salvare le modifiche operative?'))return;
+  const richiesta=++OPS_OF_RICHIESTA,cont=document.getElementById('ops-content');if(!cont)return;cont.innerHTML='<div class="loading">Caricamento giornata…</div>';
+  try{
+    const r=await sb.from('GestioneGiornataOrtofrutta').select('*').eq('Data',data).maybeSingle();if(r.error)throw new Error(r.error.message);
+    const fonte=r.data?.Fonte||await opsLeggiFonte(data);
+    if(richiesta!==OPS_OF_RICHIESTA||CASSANO_TAB_ATTIVA!=='giornata')return;
+    OPS_OF={data,fonte,colli:r.data?.ColliConfermati??null,disponibilita:r.data?.Disponibilita||{},note:r.data?.Note||'',versione:r.data?.Versione??null,aggiornato:r.data?.AggiornatoIl||null,dirty:false};
+    if(document.getElementById('ops-data'))document.getElementById('ops-data').value=data;
+    disegnaGestioneGiornataOF();
+  }catch(e){if(richiesta===OPS_OF_RICHIESTA&&CASSANO_TAB_ATTIVA==='giornata'){OPS_OF=null;cont.innerHTML='<div class="alert aerr">'+opsEscape(e.message)+'</div>';}}
+}
+function disegnaGestioneGiornataOF(){
+  const cont=document.getElementById('ops-content');if(!cont||!OPS_OF)return;
+  const o=OPS_OF,f=o.fonte,persone=opsPersone(f);
+  cont.innerHTML=`<div class="card"><div class="ct">1. Carico di lavoro</div><p>Previsione salvata: <b>${f.colliPrevisti==null?'non presente':Number(f.colliPrevisti).toLocaleString('it-IT')+' colli'}</b></p><label>Colli confermati da lavorare <input type="number" min="0" step="1" id="ops-colli" value="${o.colli??''}" placeholder="Usa la previsione se non aggiornati" oninput="aggiornaColliGestioneOF(this.value)"></label><p class="cfg-note">È il volume del ciclo programmato, non il totale di produzione 00–24. Il valore resta soltanto in questa sezione.</p></div>
+  <div class="card"><div class="ct">2. Disponibilità del personale</div><p>Segna chi manca. Per disponibilità parziale indica le ore rimaste in ogni mansione, senza scegliere ancora le fasce orarie.</p><div class="tw"><table><thead><tr><th>Persona</th><th>Mansioni programmate OF</th><th>Disponibilità</th><th>Ore rimaste per mansione</th></tr></thead><tbody>${persone.map((p,i)=>{const d=o.disponibilita[p.chiave]||opsDisponibilitaDefault(f,p);return `<tr><td><b>${opsEscape(p.nome)}</b>${f.assenze?.[p.chiave]?'<br><small>Assenza già registrata in Nexus</small>':''}</td><td>${[...p.attivita.values()].map(a=>opsEscape(a.nome)+' · '+a.ore.toFixed(2)+' h').join('<br>')}</td><td><select aria-label="Disponibilità ${opsEscape(p.nome)}" onchange="aggiornaPersonaGestioneOF(${i},this.value)">${Object.entries(OPS_OF_STATI).map(([v,n])=>`<option value="${v}" ${v===d.stato?'selected':''}>${n}</option>`).join('')}</select></td><td>${d.stato==='parziale'?[...p.attivita.values()].map((a,j)=>`<label style="display:block">${opsEscape(a.nome)} <input aria-label="Ore disponibili ${opsEscape(p.nome+' '+a.nome)}" type="number" min="0" max="${a.ore}" step="0.25" style="width:90px" value="${d.ore?.[a.chiave]??a.ore}" oninput="aggiornaOrePersonaGestioneOF(${i},${j},this.value)"> / ${a.ore.toFixed(2)} h</label>`).join(''):['assente','malattia','non_presentato'].includes(d.stato)?'0 h':'Tutte le ore programmate'}</td></tr>`;}).join('')||'<tr><td colspan="4">Nessun turno Ortofrutta nella giornata selezionata.</td></tr>'}</tbody></table></div></div>
+  <div id="ops-risultato"></div><div class="card"><div class="ct">Note e salvataggio</div><label>Note operative <textarea id="ops-note" maxlength="2000" rows="3" style="width:100%" oninput="OPS_OF.note=this.value;OPS_OF.dirty=true;aggiornaStatoSalvataggioOF()">${opsEscape(o.note)}</textarea></label><div class="brow"><button id="ops-salva" class="btn bp" onclick="salvaGestioneGiornataOF()">Salva situazione giornata</button><button class="btn bo" onclick="aggiornaFonteGestioneOF()">Aggiorna riferimento dal programma</button><span id="ops-stato" aria-live="polite"></span></div><p class="cfg-note">Il salvataggio riguarda solo questa valutazione. Non modifica turni, colli di produzione o assenze ufficiali. Riferimento catturato: ${opsEscape(new Date(f.catturataIl).toLocaleString('it-IT'))}.</p></div>`;
+  aggiornaRisultatoGestioneOF();
+}
+function aggiornaColliGestioneOF(v){OPS_OF.colli=v===''?null:Number(v);OPS_OF.dirty=true;aggiornaRisultatoGestioneOF();}
+function aggiornaPersonaGestioneOF(i,stato){if(!Object.hasOwn(OPS_OF_STATI,stato))return;const p=opsPersone(OPS_OF.fonte)[i];OPS_OF.disponibilita[p.chiave]={...(OPS_OF.disponibilita[p.chiave]||{ore:{}}),stato};OPS_OF.dirty=true;disegnaGestioneGiornataOF();}
+function aggiornaOrePersonaGestioneOF(i,j,v){const p=opsPersone(OPS_OF.fonte)[i],a=[...p.attivita.values()][j],d=OPS_OF.disponibilita[p.chiave];d.ore={...(d.ore||{}),[a.chiave]:v};OPS_OF.dirty=true;aggiornaRisultatoGestioneOF();}
+function aggiornaStatoSalvataggioOF(){const el=document.getElementById('ops-stato');if(el&&OPS_OF)el.textContent=OPS_OF.dirty?'Modifiche da salvare':OPS_OF.aggiornato?'Salvato il '+new Date(OPS_OF.aggiornato).toLocaleString('it-IT'):'Nuova valutazione, non salvata';}
+function aggiornaRisultatoGestioneOF(){
+  if(!OPS_OF)return;const o=OPS_OF,f=o.fonte,q=o.colli??f.colliPrevisti,r=calcolaGestioneGiornataOF(f,o.disponibilita,q),h=n=>n==null?'—':Number(n).toFixed(2)+' h';
+  const colliValidi=o.colli==null||Number.isInteger(o.colli)&&o.colli>=0;if(!colliValidi)r.errori.push('Inserisci un numero intero di colli maggiore o uguale a zero.');
+  const avvisi=[];if(o.colli==null)avvisi.push(q==null?'Mancano sia i colli confermati sia la previsione: il budget totale non è calcolabile.':'Calcolo provvisorio sui colli previsti: inserisci i colli confermati per aggiornare la valutazione.');
+  if(!(Number(f.obiettivoVent)>0)||!(Number(f.obiettivoReparto)>0))avvisi.push('Obiettivi mancanti: aggiorna la configurazione e il riferimento.');
+  if(r.budgetIncompleti.length)avvisi.push('Budget non definito per: '+r.budgetIncompleti.map(a=>a.nome).join(', ')+'. Le relative ore sono mantenute nel confronto complessivo.');
+  if(r.esuberoBudget>.01)avvisi.push('Anche rispettando i budget delle mansioni restano '+h(r.esuberoBudget)+' oltre il limite complessivo. Il rispetto dei singoli budget non basta a raggiungere '+f.obiettivoReparto+' colli/ora.');
+  document.getElementById('ops-risultato').innerHTML=`<div class="card"><div class="ct">3. Indicazioni per la giornata</div>${r.errori.map(e=>'<div class="alert aerr">'+opsEscape(e)+'</div>').join('')}${avvisi.map(e=>'<div class="alert awarn">'+opsEscape(e)+'</div>').join('')}<div class="stats"><div class="stat"><div class="n">${h(r.oreOperative)}</div><div class="l">Ore operative disponibili</div></div><div class="stat"><div class="n">${h(r.massimo)}</div><div class="l">Limite per ${f.obiettivoReparto??'—'} colli/ora</div></div><div class="stat"><div class="n">${r.prod==null?'—':r.prod.toFixed(1)}</div><div class="l">Colli/ora attesi</div></div><div class="stat ${r.ridurre>0?'err':''}"><div class="n">${r.ridurre==null?'—':r.ridurre>0?h(r.ridurre):h(r.margine)}</div><div class="l">${r.ridurre>0?'Da recuperare sul totale':'Margine rispetto al limite'}</div></div></div><p>Totale disponibile con formazione: <b>${h(r.oreTotali)}</b>. ${r.formazioneEsclusa?'La formazione è esclusa dal calcolo operativo.':'La formazione è compresa nel calcolo operativo.'}</p><div class="tw"><table><thead><tr><th>Mansione</th><th>Programmate</th><th>Mancanti</th><th>Disponibili</th><th>Budget aggiornato</th><th>Indicazione</th></tr></thead><tbody>${r.righe.map(a=>`<tr><td>${opsEscape(a.nome)}</td><td>${h(a.programmate)}</td><td>${h(a.assenti)}</td><td>${h(a.disponibili)}</td><td>${h(a.budget)}</td><td>${a.id===18&&r.formazioneEsclusa?'Formazione separata':a.delta==null?'Budget da definire':a.delta>.01?'<span class="pill pr">'+h(a.delta)+' oltre budget</span>':a.delta<-.01?'<span class="pill py">'+h(-a.delta)+' da valutare per copertura</span>':'In linea'}</td></tr>`).join('')}</tbody></table></div><p class="cfg-note">Le differenze per mansione e lo scostamento totale sono due confronti distinti: non sommarli. Le ore mancanti non indicano una sostituzione automatica; questa prima versione non verifica la copertura per fascia oraria e non propone nominativi.</p></div>`;
+  document.getElementById('ops-salva').disabled=r.errori.length>0;aggiornaStatoSalvataggioOF();return r;
+}
+async function aggiornaFonteGestioneOF(){
+  if(!OPS_OF||!confirm('Aggiornare i turni di riferimento, i parametri e le assenze già registrate? Colli confermati e disponibilità inserite restano nella valutazione; controllali rispetto al nuovo programma.'))return;
+  const data=OPS_OF.data,richiesta=++OPS_OF_RICHIESTA;
+  try{const fonte=await opsLeggiFonte(data);if(richiesta!==OPS_OF_RICHIESTA||OPS_OF?.data!==data||CASSANO_TAB_ATTIVA!=='giornata')return;OPS_OF.fonte=fonte;OPS_OF.dirty=true;disegnaGestioneGiornataOF();}catch(e){toast('Riferimento non aggiornato: '+e.message,'err');}
+}
+async function salvaGestioneGiornataOF(){
+  if(!OPS_OF||!SESSIONE_CASSANO)return;const r=aggiornaRisultatoGestioneOF();if(r.errori.length)return;
+  const o=OPS_OF,pulsante=document.getElementById('ops-salva'),payload={Data:o.data,ID_Magazzino:1,ID_Reparto:2,ColliConfermati:o.colli,Disponibilita:structuredClone(o.disponibilita),Fonte:structuredClone(o.fonte),Note:o.note};pulsante.disabled=true;
+  try{
+    let q=o.versione==null?sb.from('GestioneGiornataOrtofrutta').insert(payload):sb.from('GestioneGiornataOrtofrutta').update(payload).eq('Data',o.data).eq('Versione',o.versione);
+    const res=await q.select('Versione,AggiornatoIl').maybeSingle();if(res.error){if(res.error.code==='23505')throw new Error('Un altro responsabile ha già salvato questa giornata. Ricarica prima di continuare.');throw new Error(res.error.message);}if(!res.data)throw new Error('La giornata è stata modificata da un altro responsabile. Ricarica prima di continuare.');
+    if(OPS_OF===o){o.versione=res.data.Versione;o.aggiornato=res.data.AggiornatoIl;o.dirty=JSON.stringify(payload)!==JSON.stringify({Data:o.data,ID_Magazzino:1,ID_Reparto:2,ColliConfermati:o.colli,Disponibilita:o.disponibilita,Fonte:o.fonte,Note:o.note});aggiornaStatoSalvataggioOF();}toast('Situazione giornata salvata. Turni originali invariati.');
+  }catch(e){toast('Salvataggio non completato: '+e.message,'err');}finally{if(document.body.contains(pulsante))pulsante.disabled=false;}
+}
+window.addEventListener('beforeunload',event=>{if(OPS_OF?.dirty){event.preventDefault();event.returnValue='';}});
