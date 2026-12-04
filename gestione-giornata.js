@@ -4,7 +4,7 @@ const OPS_OF_STATI={presente:'Presente',non_presentato:'Non presentato',malattia
 function opsEscape(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function opsOggi(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function opsOreFascia(r){if(!r.inizio||!r.fine)return 0;const a=orarioAMinuti(r.inizio),b=orarioAMinuti(r.fine);return a==null||b==null||a===b?0:((b-a+1440)%1440)/60;}
-function opsChiaveAttivita(r){return r.id_catalogo_programmazione?'c:'+r.id_catalogo_programmazione:'a:'+(r.id_attivita??'altro');}
+function opsChiaveAttivita(r){return r.id_attivita!=null?'a:'+r.id_attivita:r.id_catalogo_programmazione?'c:'+r.id_catalogo_programmazione:'a:altro';}
 function opsPersone(fonte){
   const m=new Map();
   for(const r of fonte.righe||[]){const k=r.id_dipendente!=null?'id:'+r.id_dipendente:'nome:'+r.nome;if(!m.has(k))m.set(k,{chiave:k,nome:r.nome||'Nominativo da verificare',attivita:new Map()});const p=m.get(k),ak=opsChiaveAttivita(r);if(!p.attivita.has(ak))p.attivita.set(ak,{chiave:ak,id:r.id_attivita,nome:r.attivita||'Attività da verificare',ore:0});p.attivita.get(ak).ore+=opsOreFascia(r);}
