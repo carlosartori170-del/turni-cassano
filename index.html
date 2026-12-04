@@ -2700,11 +2700,46 @@ function htmlCellaStampa(cella,categoria='totale'){
   return'<td>'+turni+'</td>';
 }
 let APPALTO_ANTEPRIMA_PDF_RICHIESTA=0;
+// Solo stampa: obiettivo cumulativo sulle ore programmate della giornata 09:00–19:00.
+function calcolaObiettiviVentilazione19(dati,produttivita){
+  const righe=dati.settimana?.righe||[],risultati={};
+  for(const g of dati.giorni){
+    const intervalli=new Map();
+    for(const r of righe){
+      if(Number(r.giorno)!==Number(g.indice)||r.virtuale||['riposo','non_programmato'].includes(r.tipo)||!rigaDisponibileProgrammazione(r))continue;
+      if(turnoAssente(r)&&r.tipo!=='sostituzione')continue;
+      if(!rigaOrtofrutta(r)||!rigaAttivita(r,ID_ATTIVITA_VENTILAZIONE,'ventil'))continue;
+      // Una fascia successiva alla mezzanotte può essere salvata nello stesso giorno del ciclo.
+      if(giornoEffettivoRigaAppalto(r)!==Number(g.indice))continue;
+      const inizio=orarioAMinuti(r.inizio),fine=orarioAMinuti(r.fine);
+      if(inizio==null||fine==null||inizio===fine)continue;
+      const da=Math.max(9*60,inizio),a=Math.min(19*60,fine<inizio?fine+1440:fine);
+      if(a<=da)continue;
+      const chiave=r.id_dipendente!=null?'id:'+r.id_dipendente:r.uid||r;
+      if(!intervalli.has(chiave))intervalli.set(chiave,[]);
+      intervalli.get(chiave).push([da,a]);
+    }
+    let minuti=0;
+    for(const fasce of intervalli.values()){
+      fasce.sort((a,b)=>a[0]-b[0]);let corrente=null;
+      for(const f of fasce){if(corrente&&f[0]<=corrente[1])corrente[1]=Math.max(corrente[1],f[1]);else{if(corrente)minuti+=corrente[1]-corrente[0];corrente=[...f];}}
+      if(corrente)minuti+=corrente[1]-corrente[0];
+    }
+    const ore=minuti/60,standard=Number(produttivita);
+    risultati[g.data]={ore,standard:standard>0?standard:null,colli:standard>0?Math.ceil(ore*standard):null};
+  }
+  return risultati;
+}
 async function preparaPrevisioniPdf(dati){
   if(dati?.categoria!=='ortofrutta')return;
   const lunedi=APPALTO_LUNEDI;
-  const {data,error}=await sb.from('PrevisioneColliOrtofrutta').select('Data,ColliPrevisti').in('Data',dati.giorni.map(g=>g.data));
-  if(error)throw new Error('Impossibile leggere i colli previsti: '+error.message);
+  const [previsioni,obiettivo]=await Promise.all([
+    sb.from('PrevisioneColliOrtofrutta').select('Data,ColliPrevisti').in('Data',dati.giorni.map(g=>g.data)),
+    sb.from('ObiettiviAttivitaOrtofrutta').select('ObiettivoColliOra').eq('ID_Attivita',ID_ATTIVITA_VENTILAZIONE).maybeSingle()
+  ]);
+  const {data,error}=previsioni;
+  if(error||obiettivo.error)throw new Error('Impossibile leggere previsioni e obiettivo ventilazione: '+(error||obiettivo.error).message);
+  dati.obiettiviVentilazione19=calcolaObiettiviVentilazione19(dati,obiettivo.data?.ObiettivoColliOra);
   if(APPALTO_LUNEDI!==lunedi)throw new Error('La settimana è cambiata. Riapri il PDF.');
   dati.previsioniPdf={};
   (data||[]).forEach(p=>{
@@ -2715,7 +2750,10 @@ function intestazioneGiornoPdf(g,dati){
   const base=g.etichetta.slice(0,3).toUpperCase()+'\n'+fmtDataIt(g.data);
   if(dati.categoria!=='ortofrutta')return base;
   const colli=dati.previsioniPdf?.[g.data];
-  return base+'\n'+(colli==null?'Prev. non inserita':'Prev. '+colli.toLocaleString('it-IT')+' colli');
+  const v=dati.obiettiviVentilazione19?.[g.data];
+  const obiettivo=v?.colli!=null?'Obiettivo ore 19: '+v.colli.toLocaleString('it-IT')+' colli':'Obiettivo ore 19: non disponibile';
+  const dettaglio=v?'09–19: '+v.ore.toLocaleString('it-IT',{maximumFractionDigits:2})+' h-persona'+(v.standard?' × '+v.standard+' colli/h':''):'';
+  return base+'\n'+(colli==null?'Prev. non inserita':'Prev. '+colli.toLocaleString('it-IT')+' colli')+'\n'+obiettivo+(dettaglio?'\n'+dettaglio:'');
 }
 const APPALTO_PDF_CARATTERI={};
 let APPALTO_PDF_ANTEPRIMA=null;
