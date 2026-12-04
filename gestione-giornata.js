@@ -6,9 +6,10 @@ function opsEscape(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','
 function opsOggi(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function opsOreFascia(r){if(!r.inizio||!r.fine)return 0;const a=orarioAMinuti(r.inizio),b=orarioAMinuti(r.fine);return a==null||b==null||a===b?0:((b-a+1440)%1440)/60;}
 function opsChiaveAttivita(r){return r.id_attivita!=null?'a:'+r.id_attivita:r.id_catalogo_programmazione?'c:'+r.id_catalogo_programmazione:'a:altro';}
+function opsNomePersonaOF(r){return (typeof nomeVisualizzatoRigaAppalto==='function'?nomeVisualizzatoRigaAppalto(r):r.nome)||'Nominativo da verificare';}
 function opsPersone(fonte){
   const m=new Map();
-  for(const r of fonte.righe||[]){const k=r.id_dipendente!=null?'id:'+r.id_dipendente:'nome:'+r.nome;if(!m.has(k))m.set(k,{chiave:k,nome:r.nome||'Nominativo da verificare',attivita:new Map()});const p=m.get(k),ak=opsChiaveAttivita(r);if(!p.attivita.has(ak))p.attivita.set(ak,{chiave:ak,id:r.id_attivita,nome:r.attivita||'Attività da verificare',ore:0});p.attivita.get(ak).ore+=opsOreFascia(r);}
+  for(const r of fonte.righe||[]){const k=r.id_dipendente!=null?'id:'+r.id_dipendente:'nome:'+r.nome;if(!m.has(k))m.set(k,{chiave:k,nome:opsNomePersonaOF(r),attivita:new Map()});const p=m.get(k),ak=opsChiaveAttivita(r);if(!p.attivita.has(ak))p.attivita.set(ak,{chiave:ak,id:r.id_attivita,nome:r.attivita||'Attività da verificare',ore:0});p.attivita.get(ak).ore+=opsOreFascia(r);}
   return [...m.values()].sort((a,b)=>a.nome.localeCompare(b.nome,'it'));
 }
 function opsDisponibilitaDefault(fonte,p){return{stato:fonte.assenze?.[p.chiave]?'assente':'presente',ore:{}};}
@@ -57,7 +58,7 @@ async function opsLeggiFonte(data){
   const ids=[...new Set(turni.data.map(t=>t.ID_Dipendente).filter(x=>x!=null))];
   const ass=ids.length?await sb.from('Assenze').select('ID_Dipendente,TipoAssenza').eq('Data',data).in('ID_Dipendente',ids):{data:[]};if(ass.error)throw new Error(ass.error.message);
   const attivi=new Set(DIPENDENTI.map(d=>String(d.ID_Dipendente))),inizioCorrente=lunediSettimana(opsOggi());
-  const righe=turni.data.filter(t=>!['riposo','non_programmato'].includes(t.Tipo)&&t.OraInizio&&t.OraFine&&(settimana<inizioCorrente||t.ID_Dipendente==null||attivi.has(String(t.ID_Dipendente)))).map(t=>({uid:t.UID,id_dipendente:t.ID_Dipendente,nome:t.NomeOrigine,id_reparto:2,id_attivita:t.ID_Attivita,id_catalogo_programmazione:t.ID_CatalogoProgrammazione,attivita:t.AttivitaOrigine,reparto:t.RepartoOrigine,inizio:t.OraInizio.slice(0,5),fine:t.OraFine.slice(0,5),tipo:t.Tipo,giorno}));
+  const righe=turni.data.filter(t=>!['riposo','non_programmato'].includes(t.Tipo)&&t.OraInizio&&t.OraFine&&(settimana<inizioCorrente||t.ID_Dipendente==null||attivi.has(String(t.ID_Dipendente)))).map(t=>({uid:t.UID,id_dipendente:t.ID_Dipendente,nome:opsNomePersonaOF({id_dipendente:t.ID_Dipendente,nome:t.NomeOrigine}),id_reparto:2,id_attivita:t.ID_Attivita,id_catalogo_programmazione:t.ID_CatalogoProgrammazione,attivita:t.AttivitaOrigine,reparto:t.RepartoOrigine,inizio:t.OraInizio.slice(0,5),fine:t.OraFine.slice(0,5),tipo:t.Tipo,giorno}));
   return{settimana,giorno,righe,config:structuredClone(testata.data.Configurazione),obiettivoVent:ob.data?.ObiettivoColliOra??null,obiettivoReparto:reparto.data?.ObiettivoColliOra??null,percLeg:quote.data?.PercentualeLegaggio??null,percNav:quote.data?.PercentualeNavetta??null,idNavetta:ID_ATTIVITA_NAVETTA,colliPrevisti:prev.data?.ColliPrevisti??null,programmaAggiornatoIl:testata.data.AggiornatoIl,catturataIl:new Date().toISOString(),assenze:Object.fromEntries((ass.data||[]).map(a=>['id:'+a.ID_Dipendente,a.TipoAssenza||'Assenza registrata']))};
 }
 async function caricaGestioneGiornataOF(data,confermato=false){

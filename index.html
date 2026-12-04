@@ -1003,7 +1003,7 @@ async function salvaSettimanaSupabaseBase(motivoStorico='salvataggio settimana',
   statoSync('Salvataggio settimana…');
   const{error:e1}=await sb.from('SettimaneCassano').upsert({Lunedi:lunedi,ID_Magazzino:ID_MAGAZZINO_CASSANO,Stato:settimana.stato||'bozza',OrigineLunedi:origine,...(testataPrecedente?.Configurazione?{}:{Configurazione:settimana.configurazione||structuredClone(CONFIG_APPALTO)}),AggiornatoIl:ora,AggiornatoDa:utente},{onConflict:'Lunedi'});
   if(e1){statoSync('Errore di salvataggio');toast('Settimana non salvata: '+e1.message,'err');return false;}
-  const righe=(settimana.righe||[]).map(r=>({UID:r.uid,Settimana:lunedi,GiornoIndice:Number(r.giorno),ID_Dipendente:r.id_dipendente?Number(r.id_dipendente):null,NomeOrigine:r.origine_nome||r.nome||null,ID_Reparto:r.id_reparto?Number(r.id_reparto):null,RepartoOrigine:r.origine_reparto||r.reparto||null,ID_Attivita:r.id_attivita?Number(r.id_attivita):null,ID_CatalogoProgrammazione:r.id_catalogo_programmazione||null,AttivitaOrigine:r.origine_attivita||r.attivita||null,OraInizio:r.inizio||null,OraFine:r.fine||null,Tipo:r.tipo||'standard',UIDSostituito:r.sostituisce||null,Note:r.note||null,AggiornatoIl:ora,AggiornatoDa:utente}));
+  const righe=(settimana.righe||[]).map(r=>({UID:r.uid,Settimana:lunedi,GiornoIndice:Number(r.giorno),ID_Dipendente:r.id_dipendente?Number(r.id_dipendente):null,NomeOrigine:nomeVisualizzatoRigaAppalto(r)||null,ID_Reparto:r.id_reparto?Number(r.id_reparto):null,RepartoOrigine:r.origine_reparto||r.reparto||null,ID_Attivita:r.id_attivita?Number(r.id_attivita):null,ID_CatalogoProgrammazione:r.id_catalogo_programmazione||null,AttivitaOrigine:r.origine_attivita||r.attivita||null,OraInizio:r.inizio||null,OraFine:r.fine||null,Tipo:r.tipo||'standard',UIDSostituito:r.sostituisce||null,Note:r.note||null,AggiornatoIl:ora,AggiornatoDa:utente}));
   if(righe.length){const{error}=await sb.from('TurniCassanoPianificati').upsert(righe,{onConflict:'UID'});if(error){statoSync('Salvataggio parziale');toast('Testata salvata, ma turni non salvati: '+error.message,'err');return false;}}
   const{data:esistenti,error:e2}=await leggiTurniCassanoCompleti(lunedi,'UID');
   if(e2){statoSync('Verifica incompleta');toast('Settimana salvata, verifica righe fallita: '+e2.message,'warn');return false;}
@@ -1067,7 +1067,9 @@ function collegaAttivitaPlanner(idReparto,nome){
 function normalizzaRighePlanner(settimana){
   (settimana?.righe||[]).forEach(r=>{
     r.origine_nome=r.origine_nome||r.nome;
-    if(!r.id_dipendente){const d=collegaDipendentePlanner(r.nome);if(d){r.id_dipendente=d.ID_Dipendente;r.nome=d.Nome;}}
+    if(!r.id_dipendente){const d=collegaDipendentePlanner(r.nome);if(d)r.id_dipendente=d.ID_Dipendente;}
+    const dipendente=r.id_dipendente?DIPENDENTI.find(d=>String(d.ID_Dipendente)===String(r.id_dipendente)):null;
+    if(dipendente){r.nome=dipendente.Nome;r.origine_nome=dipendente.Nome;}
     const repId=r.id_reparto?REPARTI.find(x=>String(x.ID_Reparto)===String(r.id_reparto)):null;
     if(repId)r.reparto=nomeReparto(repId);else if(!r.id_reparto){const rep=collegaRepartoPlanner(r.reparto);if(rep){r.id_reparto=rep.ID_Reparto;r.reparto=nomeReparto(rep);}}
     r._incompatibile=false;
@@ -2010,7 +2012,7 @@ function sostituisciTurno(uid,id){
 }
 function rimuoviSostituzione(uid){const s=APPALTO_SETTIMANE[APPALTO_LUNEDI];s.righe=s.righe.filter(r=>r.uid!==uid);salvaSettimaneAppalto();renderCorpoAppalto();}
 function rendiSostituzioneStandard(uid){
-  const s=APPALTO_SETTIMANE[APPALTO_LUNEDI],r=s.righe.find(x=>x.uid===uid),orig=r&&s.righe.find(x=>x.uid===r.sostituisce);if(!r||!orig)return;orig.nome=r.nome;orig.id_dipendente=r.id_dipendente;s.righe=s.righe.filter(x=>x.uid!==uid);salvaSettimaneAppalto();renderCorpoAppalto();
+  const s=APPALTO_SETTIMANE[APPALTO_LUNEDI],r=s.righe.find(x=>x.uid===uid),orig=r&&s.righe.find(x=>x.uid===r.sostituisce);if(!r||!orig)return;orig.id_dipendente=r.id_dipendente;orig.nome=nomeVisualizzatoRigaAppalto(r);orig.origine_nome=orig.nome;s.righe=s.righe.filter(x=>x.uid!==uid);salvaSettimaneAppalto();renderCorpoAppalto();
 }
 
 
