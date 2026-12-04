@@ -406,10 +406,13 @@ DEFAULT_CONFIG_APPALTO.fabbisogni={
 };
 let CONFIG_APPALTO=caricaConfigAppaltoLocale();
 let CONFIG_EDITOR, CONFIG_EDITOR_LUNEDI='';
+let CONFIG_SEZIONE='ortofrutta';
+let CONFIG_OF_GLOBALI={vent:'',leg:'',nav:'',complessivo:null};
 function configDellaSettimana(lunedi=APPALTO_LUNEDI){const dati=APPALTO_SETTIMANE[lunedi]?.configurazione;return dati?{...DEFAULT_CONFIG_APPALTO,...dati,fabbisogni:{...DEFAULT_CONFIG_APPALTO.fabbisogni,...dati.fabbisogni}}:CONFIG_APPALTO;}
 function apriConfigAppalto(settimana){
   CONFIG_EDITOR_LUNEDI=settimana?APPALTO_LUNEDI:'';
   CONFIG_EDITOR=structuredClone(settimana?configDellaSettimana():CONFIG_APPALTO);
+  acquisisciObiettiviConfigurazioneDom();
   const contenitore=document.getElementById('cfg-appalto');
   if(contenitore)contenitore.innerHTML=renderConfigAppaltoHtml();
 }
@@ -438,8 +441,10 @@ function caricaConfigAppaltoLocale(){
 function impostaPercorso(obj,path,val){const parti=path.split('.');let nodo=obj;parti.slice(0,-1).forEach(p=>nodo=nodo[p]);nodo[parti.at(-1)]=val;}
 async function salvaConfigAppaltoLocale(){
   aggiornaFabbisogniDaDom();
-  document.querySelectorAll('[data-config-path]').forEach(el=>impostaPercorso(CONFIG_EDITOR,el.dataset.configPath,el.type==='number'?Number(el.value):el.value));
+  document.querySelectorAll('[data-config-path]').forEach(el=>impostaPercorso(CONFIG_EDITOR,el.dataset.configPath,el.type==='checkbox'?el.checked:el.type==='number'?(el.value===''?null:Number(el.value)):el.value));
   const dati=structuredClone(CONFIG_EDITOR);
+  const numeri=[...document.querySelectorAll('[data-config-path][type=number]')];
+  if(numeri.some(el=>el.value!==''&&(!Number.isFinite(Number(el.value))||Number(el.value)<0))){toast('Inserisci budget validi, maggiori o uguali a zero.','warn');return;}
   const lunedi=CONFIG_EDITOR_LUNEDI;
   if(lunedi){
     if(!SESSIONE_CASSANO||!APPALTO_SETTIMANE[lunedi]){toast('Crea e salva prima la settimana in Programmazione.','warn');return;}
@@ -521,16 +526,31 @@ function aggiungiFascia(rep){aggiornaFabbisogniDaDom();const attivita=rep==='ces
 function rimuoviFascia(rep,i){aggiornaFabbisogniDaDom();CONFIG_EDITOR.fabbisogni[rep][CFG_GIORNO_FABB].splice(i,1);document.getElementById('cfg-fabbisogni-editor').innerHTML=renderEditorFabbisogniHtml();}
 function copiaFabbisognoSettimana(rep){aggiornaFabbisogniDaDom();if(!confirm(`Copiare le fasce di ${rep} di ${GIORNI[CFG_GIORNO_FABB]} su tutti gli altri giorni?`))return;const modello=CONFIG_EDITOR.fabbisogni[rep][CFG_GIORNO_FABB];CONFIG_EDITOR.fabbisogni[rep]=GIORNI.map(()=>structuredClone(modello));toast('Fabbisogno copiato su tutta la settimana.');}
 function copiaFabbisognoGiorniSelezionati(rep){if(!['ceste','forno','vuoti','grocery'].includes(rep))return;const giorni=[...new Set([...document.querySelectorAll(`input[data-fabb-copia="${rep}"]:checked:not(:disabled)`)].map(el=>Number(el.value)))].filter(g=>Number.isInteger(g)&&g>=0&&g<GIORNI.length&&g!==CFG_GIORNO_FABB);if(!giorni.length){toast('Spunta almeno un giorno di destinazione per questo reparto.','warn');return;}const titolo={ceste:'Lavaggio ceste',forno:'Lavaggio forno',vuoti:'Vuoti',grocery:'Grocery'}[rep];if(!confirm(`Copiare le fasce di ${titolo} di ${GIORNI[CFG_GIORNO_FABB]} su ${giorni.map(g=>GIORNI[g]).join(', ')}? Le fasce già presenti nei soli giorni selezionati verranno sostituite.`))return;aggiornaFabbisogniDaDom();const modello=CONFIG_EDITOR.fabbisogni[rep][CFG_GIORNO_FABB]||[];giorni.forEach(g=>{CONFIG_EDITOR.fabbisogni[rep][g]=structuredClone(modello);});toast('Fabbisogno copiato sui giorni selezionati. Premi Salva configurazione per conservarlo.');}
+function acquisisciObiettiviConfigurazioneDom(){
+  for(const [chiave,id] of [['vent','obiettivo-vent-inp'],['leg','pct-legaggio-inp'],['nav','pct-navetta-inp']]){const el=document.getElementById(id);if(el)CONFIG_OF_GLOBALI[chiave]=el.value;}
+}
+function selezionaConfigurazioneCassano(sezione){
+  CONFIG_SEZIONE=sezione==='altri'?'altri':'ortofrutta';
+  document.querySelectorAll('[data-cfg-panel]').forEach(el=>el.hidden=el.dataset.cfgPanel!==CONFIG_SEZIONE);
+  document.querySelectorAll('[data-cfg-tab]').forEach(el=>{const attivo=el.dataset.cfgTab===CONFIG_SEZIONE;el.setAttribute('aria-selected',String(attivo));el.classList.toggle('bp',attivo);el.classList.toggle('bo',!attivo);});
+}
 function renderConfigAppaltoHtml(){
   normalizzaFabbisogniCatalogo(CONFIG_EDITOR);
+  CONFIG_EDITOR.ortofrutta={...(CONFIG_EDITOR.ortofrutta||{})};
+  const of=CONFIG_EDITOR.ortofrutta;
   const carico=GIORNI.map((g,i)=>`<tr><td>${g}</td><td>${inputCfg(`carico.${i}`,CONFIG_EDITOR.carico[i],'number','0.5')} h</td></tr>`).join('');
-  const ricevimento=GIORNI.map((g,i)=>`<tr><td>${g}</td><td>${inputCfg(`ricevimento.${i}`,CONFIG_EDITOR.ricevimento?.[i]||0,'number','0.5')} h</td></tr>`).join('');
-  return `<div class="card"><div class="ct">Configurazione appalto</div><div class="fg"><label for="cfg-ambito">Configurazione da modificare</label><select id="cfg-ambito" onchange="apriConfigAppalto(this.value==='settimana')"><option value="settimana" ${CONFIG_EDITOR_LUNEDI?'selected':''}>Settimana dal ${fmtDataIt(APPALTO_LUNEDI)} al ${fmtDataIt(addGiorni(APPALTO_LUNEDI,6))}</option><option value="standard" ${CONFIG_EDITOR_LUNEDI?'':'selected'}>Standard per le nuove settimane</option></select></div>${CONFIG_EDITOR_LUNEDI&&!APPALTO_SETTIMANE[CONFIG_EDITOR_LUNEDI]?'<p class="cfg-note">Crea e salva prima questa settimana in Programmazione per personalizzare i fabbisogni.</p>':''}
-    <div class="fg"><label>Soglia produttività Ortofrutta</label><div>${inputCfg('sogliaProduttivita',CONFIG_EDITOR.sogliaProduttivita,'number','0.1')} colli/ora</div></div>
-    <details class="cfg-section"><summary>Ortofrutta — budget fisso Ricevimento</summary><div class="cfg-body"><p class="cfg-note">Ore totali standard per giornata, indipendenti dai colli ricevuti. Il valore 0 lascia il budget da definire.</p><div class="tw"><table><thead><tr><th>Giorno</th><th>Ore standard</th></tr></thead><tbody>${ricevimento}</tbody></table></div></div></details>
+  const ricevimento=GIORNI.map((g,i)=>`<tr><td>${g}</td><td>${inputCfg(`ricevimento.${i}`,CONFIG_EDITOR.ricevimento?.[i]??0,'number','0.5')} h</td></tr>`).join('');
+  const campo=(path,value,step='0.01')=>inputCfg(path,value??'','number',step);
+  return `<div class="card"><div class="ct">Configurazione Cassano</div><div class="brow" role="tablist" aria-label="Sezione configurazione"><button type="button" class="btn ${CONFIG_SEZIONE==='ortofrutta'?'bp':'bo'}" data-cfg-tab="ortofrutta" role="tab" aria-selected="${CONFIG_SEZIONE==='ortofrutta'}" onclick="selezionaConfigurazioneCassano('ortofrutta')">Configurazione Ortofrutta</button><button type="button" class="btn ${CONFIG_SEZIONE==='altri'?'bp':'bo'}" data-cfg-tab="altri" role="tab" aria-selected="${CONFIG_SEZIONE==='altri'}" onclick="selezionaConfigurazioneCassano('altri')">Configurazione altri reparti</button></div><div class="fg"><label for="cfg-ambito">Budget e fabbisogni da modificare</label><select id="cfg-ambito" onchange="apriConfigAppalto(this.value==='settimana')"><option value="settimana" ${CONFIG_EDITOR_LUNEDI?'selected':''}>Settimana dal ${fmtDataIt(APPALTO_LUNEDI)} al ${fmtDataIt(addGiorni(APPALTO_LUNEDI,6))}</option><option value="standard" ${CONFIG_EDITOR_LUNEDI?'':'selected'}>Standard per le nuove settimane</option></select></div>${CONFIG_EDITOR_LUNEDI&&!APPALTO_SETTIMANE[CONFIG_EDITOR_LUNEDI]?'<p class="cfg-note">Crea e salva la settimana in Programmazione prima di personalizzarne i budget.</p>':''}</div>
+  <section data-cfg-panel="ortofrutta" ${CONFIG_SEZIONE!=='ortofrutta'?'hidden':''}>
+  <div class="card"><div class="ct">Ortofrutta — obiettivi e percentuali condivisi</div><p class="cfg-note">Questi tre parametri sono condivisi tra le settimane. L’obiettivo di ventilazione alimenta anche la stampa del traguardo delle ore 19, sulla sola fascia 09–19.</p><div class="tw"><table><tbody><tr><td>Obiettivo ventilazione pura</td><td><input id="obiettivo-vent-inp" type="number" min="0.1" step="0.1" value="${CONFIG_OF_GLOBALI.vent}" class="cfg-input"> colli/ora</td></tr><tr><td>Legaggio / ore teoriche di ventilazione</td><td><input id="pct-legaggio-inp" type="number" min="0" step="0.01" value="${CONFIG_OF_GLOBALI.leg}" class="cfg-input"> %</td></tr><tr><td>Navetta / ore teoriche di ventilazione</td><td><input id="pct-navetta-inp" type="number" min="0" step="0.01" value="${CONFIG_OF_GLOBALI.nav}" class="cfg-input"> %</td></tr><tr><td>Obiettivo complessivo del reparto</td><td><b>${CONFIG_OF_GLOBALI.complessivo??'Non disponibile'}</b> colli/ora · configurato nel Gestionale Nexus</td></tr></tbody></table></div><div class="brow"><button class="btn bp bsm" onclick="salvaObiettivi()">Salva obiettivo ventilazione</button><button class="btn bp bsm" onclick="salvaParametriPercentuali()">Salva quote legaggio e navetta</button></div><div id="config-msg" aria-live="polite"></div></div>
+  <div class="card"><div class="ct">Ortofrutta — pulizie e ore fisse</div><p class="cfg-note">Ambito: ${CONFIG_EDITOR_LUNEDI?'settimana selezionata':'standard per le nuove settimane'}. Ore teoriche di ventilazione = colli previsti ÷ obiettivo ventilazione. Campo vuoto = budget non definito.</p><div class="tw"><table><tbody><tr><td>Pulizie / ore teoriche di ventilazione</td><td>${campo('ortofrutta.percentualePulizie',of.percentualePulizie)} %</td></tr><tr><td>Allestimento sala</td><td>${campo('ortofrutta.oreAllestimento',of.oreAllestimento,'0.5')} h/giorno</td></tr><tr><td>Coordinamento / gestione reparto</td><td>${campo('ortofrutta.oreGestione',of.oreGestione,'0.5')} h/giorno</td></tr></tbody></table></div><p><label><input type="checkbox" data-config-path="ortofrutta.escludiFormazione" ${of.escludiFormazione?'checked':''}> Escludi la formazione dalla produttività operativa</label></p><p class="cfg-note">La formazione resta visibile nelle ore complessive. Il budget di coordinamento è un riferimento, non un’assegnazione automatica di personale.</p></div>
+  <div class="card"><div class="ct">Ortofrutta — ricevimento</div><p class="cfg-note">Budget ordinario fisso per giorno. I prolungamenti per ritardo dei camion restano da motivare nel consuntivo.</p><div class="tw"><table><thead><tr><th>Giorno</th><th>Ore di ricevimento</th></tr></thead><tbody>${ricevimento}</tbody></table></div></div></section>
+  <section data-cfg-panel="altri" ${CONFIG_SEZIONE!=='altri'?'hidden':''}><div class="card"><div class="ct">Altri reparti — fabbisogni</div>
     <details class="cfg-section" open><summary>Carico — ore totali giornaliere</summary><div class="cfg-body tw"><table><thead><tr><th>Giorno</th><th>Ore standard</th></tr></thead><tbody>${carico}</tbody></table></div></details>
     <details class="cfg-section"><summary>Fabbisogni per fasce di 30 minuti — Ceste, Forno, Vuoti e Grocery</summary><div class="cfg-body"><p class="cfg-note">Tutti e quattro i reparti funzionano nello stesso modo: imposta fascia e persone contemporaneamente necessarie. Una posizione può essere coperta da più persone in successione; gli ingressi sfalsati restano visibili nella griglia.</p><div class="fg" style="max-width:220px;margin-bottom:12px;"><label>Giorno da configurare</label><select id="cfg-fabb-giorno" onchange="cambiaGiornoFabb(this.value)">${GIORNI.map((g,i)=>`<option value="${i}" ${i===CFG_GIORNO_FABB?'selected':''}>${g}</option>`).join('')}</select></div><div id="cfg-fabbisogni-editor">${renderEditorFabbisogniHtml()}</div></div></details>
-    <div class="brow"><button class="btn bp" onclick="salvaConfigAppaltoLocale()">💾 Salva configurazione</button><button class="btn bo" onclick="ripristinaConfigAppaltoLocale()">Ripristina standard</button></div></div>`;
+</div></section>
+  <div class="card"><div class="brow"><button class="btn bp" onclick="salvaConfigAppaltoLocale()">Salva budget e fabbisogni ${CONFIG_EDITOR_LUNEDI?'della settimana':'standard'}</button><button class="btn bo" onclick="ripristinaConfigAppaltoLocale()">Ripristina standard</button></div></div>`;
 }
 
 function toast(msg,tipo){
@@ -636,41 +656,16 @@ async function renderConfigTab(){
   APPALTO_LUNEDI=APPALTO_LUNEDI||lunediProssimaSettimana();
   apriConfigAppalto(true);
   const versioneTab=CASSANO_TAB_VERSIONE;
-  document.getElementById('mc').innerHTML='<div class="loading">⏳ Caricamento...</div>';
-  const{data:obiettivi,error:e1}=await sb.from('ObiettiviAttivitaOrtofrutta').select('*');
+  document.getElementById('mc').innerHTML='<div class="loading">Caricamento configurazione…</div>';
+  const [ob,param,rep]=await Promise.all([
+    sb.from('ObiettiviAttivitaOrtofrutta').select('*'),
+    sb.from('ParametriOrtofrutta').select('*').eq('ID',1).maybeSingle(),
+    sb.from('ObiettiviReparto').select('ObiettivoColliOra').eq('ID_Magazzino',ID_MAGAZZINO_CASSANO).eq('ID_Reparto',ID_REPARTO_ORTOFRUTTA).maybeSingle()
+  ]);
   if(CASSANO_TAB_ATTIVA!=='config'||versioneTab!==CASSANO_TAB_VERSIONE)return;
-  if(e1){document.getElementById('mc').innerHTML=`<div class="alert aerr">Errore: ${e1.message}. Controlla la configurazione Supabase.</div>`;return;}
-  const obMap={};
-  (obiettivi||[]).forEach(o=>{obMap[o.ID_Attivita]=o;});
-
-  const valVent=obMap[ID_ATTIVITA_VENTILAZIONE]?obMap[ID_ATTIVITA_VENTILAZIONE].ObiettivoColliOra:'';
-
-  const{data:parametri}=await sb.from('ParametriOrtofrutta').select('*').eq('ID',1).maybeSingle();
-  if(CASSANO_TAB_ATTIVA!=='config'||versioneTab!==CASSANO_TAB_VERSIONE)return;
-  const pctLegaggio=parametri?.PercentualeLegaggio??'';
-  const pctNavetta=parametri?.PercentualeNavetta??'';
-
-  document.getElementById('mc').innerHTML=`
-  <div id="cfg-appalto">${renderConfigAppaltoHtml()}</div>
-  ${renderConfigurazioneProgrammazioneCassano()}
-  <div class="card">
-    <div class="ct">Obiettivi di produttività</div>
-    <p style="font-size:0.8rem;color:var(--grigio);margin-bottom:10px;">Ventilazione indica le sole ore di Ventilazione pura. Legaggio e Navetta hanno budget separati; il Ricevimento utilizza le ore fisse giornaliere configurate sopra.</p>
-    <div class="tw"><table><tbody>
-      <tr><td>Ventilazione</td><td><input type="number" step="0.1" id="obiettivo-vent-inp" value="${valVent}" style="max-width:120px;padding:5px 8px;"> colli/ora</td></tr>
-    </tbody></table></div>
-    <div class="brow"><button class="btn bp bsm" onclick="salvaObiettivi()">💾 Salva obiettivi</button></div>
-  </div>
-  <div class="card">
-    <div class="ct">Budget ore Legaggio e Navetta</div>
-    <p style="font-size:0.8rem;color:var(--grigio);margin-bottom:10px;">Si calcolano da soli ogni giorno, come percentuale delle ore necessarie di Ventilazione di quel giorno (che dipendono dai colli previsti).</p>
-    <div class="tw"><table><tbody>
-      <tr><td>% Legaggio sulle ore necessarie di Ventilazione</td><td><input type="number" step="0.1" id="pct-legaggio-inp" value="${pctLegaggio}" style="max-width:120px;padding:5px 8px;"> %</td></tr>
-      <tr><td>% Navetta sulle ore necessarie di Ventilazione</td><td><input type="number" step="0.1" id="pct-navetta-inp" value="${pctNavetta}" style="max-width:120px;padding:5px 8px;"> %</td></tr>
-    </tbody></table></div>
-    <div class="brow"><button class="btn bp bsm" onclick="salvaParametriPercentuali()">💾 Salva percentuali</button></div>
-  </div>
-  <div id="config-msg"></div>`;
+  if(ob.error||param.error||rep.error){document.getElementById('mc').innerHTML='<div class="alert aerr">Impossibile caricare tutti i parametri. Riapri Configurazione.</div>';return;}
+  CONFIG_OF_GLOBALI={vent:(ob.data||[]).find(o=>o.ID_Attivita===ID_ATTIVITA_VENTILAZIONE)?.ObiettivoColliOra??'',leg:param.data?.PercentualeLegaggio??'',nav:param.data?.PercentualeNavetta??'',complessivo:rep.data?.ObiettivoColliOra??null};
+  document.getElementById('mc').innerHTML=`<div id="cfg-appalto">${renderConfigAppaltoHtml()}</div><section data-cfg-panel="altri" ${CONFIG_SEZIONE!=='altri'?'hidden':''}>${renderConfigurazioneProgrammazioneCassano()}</section>`;
 }
 
 async function salvaDistribuzioneRicevimento(){
@@ -684,12 +679,16 @@ async function salvaDistribuzioneRicevimento(){
 async function salvaParametriPercentuali(){
   const pctLeg=parseFloat(document.getElementById('pct-legaggio-inp').value)||0;
   const pctNav=parseFloat(document.getElementById('pct-navetta-inp').value)||0;
+  if([pctLeg,pctNav].some(n=>!Number.isFinite(n)||n<0)){toast('Inserisci percentuali valide.','warn');return;}
+  acquisisciObiettiviConfigurazioneDom();
   const{error}=await sb.from('ParametriOrtofrutta').upsert([{ID:1,PercentualeLegaggio:pctLeg,PercentualeNavetta:pctNav}],{onConflict:'ID'});
   document.getElementById('config-msg').innerHTML=error?`<div class="alert aerr">Errore: ${error.message}</div>`:`<div class="alert aok">✔ Percentuali salvate.</div>`;
 }
 
 async function salvaObiettivi(){
-  const valVent=parseFloat(document.getElementById('obiettivo-vent-inp').value)||0;
+  const valVent=parseFloat(document.getElementById('obiettivo-vent-inp').value);
+  if(!Number.isFinite(valVent)||valVent<=0){toast('Inserisci un obiettivo maggiore di zero.','warn');return;}
+  acquisisciObiettiviConfigurazioneDom();
   const{error}=await sb.from('ObiettiviAttivitaOrtofrutta').upsert([
     {ID_Attivita:ID_ATTIVITA_VENTILAZIONE,NomeAttivita:'Ventilazione',ObiettivoColliOra:valVent}
   ],{onConflict:'ID_Attivita'});
@@ -1577,13 +1576,16 @@ function riepilogoOrtofruttaGiorno(righe,giorno){
   const soglia=Number(APPALTO_OF_DATA.obiettivoReparto)||null;
   const obVent=Number(APPALTO_OF_DATA.obiettivi[ID_ATTIVITA_VENTILAZIONE])||0;
   const vent=colli!=null&&obVent>0?colli/obVent:null;
+  const extra=configDellaSettimana().ortofrutta||{};
+  const budget=n=>n==null||n===''?null:Number(n);
+  const pulizie=budget(extra.percentualePulizie);
   const definizioni=[
     ['ventilazione','Ventilazione pura',ID_ATTIVITA_VENTILAZIONE,'ventil',vent],
     ['ricevimento','Ricevimento',ID_ATTIVITA_RICEVIMENTO,'ricev',Number(configDellaSettimana().ricevimento?.[giorno])||null],
     ['legaggio','Legaggio',ID_ATTIVITA_LEGAGGIO,'legagg',vent==null?null:vent*(Number(APPALTO_OF_DATA.percLegaggio)||0)/100],
     ['navetta','Navetta',ID_ATTIVITA_NAVETTA,'navett',vent==null?null:vent*(Number(APPALTO_OF_DATA.percNavetta)||0)/100],
-    ['formazione','Formazione',18,'formaz',null],['pulizie','Pulizie',19,'pulizi',null],
-    ['allestimento','Allestimento sala',21,'allest',null],['gestione','Gestione reparto',31,'gestione reparto',null]
+    ['formazione','Formazione',18,'formaz',null],['pulizie','Pulizie',19,'pulizi',vent==null||pulizie==null?null:vent*pulizie/100],
+    ['allestimento','Allestimento sala',21,'allest',budget(extra.oreAllestimento)],['gestione','Gestione reparto',31,'gestione reparto',budget(extra.oreGestione)]
   ];
   const usate=new Set();
   const attivita=definizioni.map(([chiave,nome,id,pattern,necessarie])=>{
@@ -1592,15 +1594,16 @@ function riepilogoOrtofruttaGiorno(righe,giorno){
     return{chiave,nome,necessarie,programmate:selezionate.reduce((t,r)=>t+durataTurno(r),0)};
   });
   attivita.push({chiave:'altre',nome:'Altre attività',necessarie:null,programmate:valide.filter(r=>!usate.has(r)).reduce((t,r)=>t+durataTurno(r),0)});
-  const ore=attivita.reduce((t,a)=>t+a.programmate,0),massimo=colli!=null&&soglia>0?colli/soglia:null;
-  return{data,colli,soglia,attivita,ore,massimo,scostamento:massimo==null?null:ore-massimo,prod:colli!=null&&ore>0?colli/ore:null};
+  const oreTotali=attivita.reduce((t,a)=>t+a.programmate,0),oreFormazione=attivita.find(a=>a.chiave==='formazione')?.programmate||0;
+  const ore=oreTotali-(extra.escludiFormazione?oreFormazione:0),massimo=colli!=null&&soglia>0?colli/soglia:null;
+  return{data,colli,soglia,attivita,ore,oreTotali,oreFormazione,formazioneEsclusa:!!extra.escludiFormazione,massimo,scostamento:massimo==null?null:ore-massimo,prod:colli!=null&&ore>0?colli/ore:null};
 }
 function renderRiepilogoOrtofruttaAppalto(righeGiorno){
   const el=document.getElementById('appalto-of');if(!el)return;
   const v=riepilogoOrtofruttaGiorno(righeGiorno,APPALTO_GIORNO),h=n=>n==null?'—':n.toFixed(1)+' h';
   const righe=v.attivita.map(a=>`<tr><td>${a.nome}</td><td>${h(a.necessarie)}</td><td>${h(a.programmate)}</td><td>${a.necessarie>0?((a.programmate/a.necessarie)*100).toFixed(0)+'%':'Senza budget specifico'}</td></tr>`).join('');
   const classe=v.scostamento==null?'awarn':v.scostamento>0.05?'aerr':'aok';
-  el.innerHTML=`<details class="cfg-section" ${attributiPannelloAppalto('ortofrutta',APPALTO_REPARTO==='Tutti'||/orto|frutta/i.test(APPALTO_REPARTO))}><summary>Controllo Ortofrutta — ${fmtDataIt(v.data)}</summary><div class="cfg-body"><div class="alert ${classe}"><b>Totale reparto: ${h(v.ore)}</b> · Massimo per obiettivo: ${h(v.massimo)} · ${v.scostamento==null?'Budget non calcolabile':v.scostamento>0.05?'Esubero: '+h(v.scostamento):'Ore disponibili: '+h(Math.max(0,-v.scostamento))}<br>Colli previsti: ${v.colli??'—'} · Produttività programmata: <b>${v.prod==null?'—':v.prod.toFixed(1)} colli/ora</b> · Obiettivo gestionale: ${v.soglia??'non disponibile'}</div><div class="tw"><table><thead><tr><th>Attività</th><th>Fabbisogno attività</th><th>Ore programmate</th><th>Copertura</th></tr></thead><tbody>${righe}<tr><td><b>Totale reparto</b></td><td>Massimo ${h(v.massimo)}</td><td><b>${h(v.ore)}</b></td><td>${v.scostamento==null?'—':v.scostamento>0.05?'Fuori budget':'Entro budget'}</td></tr></tbody></table></div><p style="margin-top:10px;font-size:.82rem">La copertura delle singole attività non indica il rispetto del budget totale. Tutte le attività concorrono alla produttività. I turni che attraversano mezzanotte restano nel giorno di programmazione.</p>${v.colli==null?'<div class="alert awarn">Previsione colli assente: inseriscila per verificare il budget.</div>':''}</div></details>`;
+  el.innerHTML=`<details class="cfg-section" ${attributiPannelloAppalto('ortofrutta',APPALTO_REPARTO==='Tutti'||/orto|frutta/i.test(APPALTO_REPARTO))}><summary>Controllo Ortofrutta — ${fmtDataIt(v.data)}</summary><div class="cfg-body"><div class="alert ${classe}"><b>Ore operative: ${h(v.ore)}</b> · Totale con formazione: ${h(v.oreTotali)} · Massimo per obiettivo: ${h(v.massimo)} · ${v.scostamento==null?'Budget non calcolabile':v.scostamento>0.05?'Esubero: '+h(v.scostamento):'Ore disponibili: '+h(Math.max(0,-v.scostamento))}<br>Colli previsti: ${v.colli??'—'} · Produttività programmata: <b>${v.prod==null?'—':v.prod.toFixed(1)} colli/ora</b> · Obiettivo gestionale: ${v.soglia??'non disponibile'}</div><div class="tw"><table><thead><tr><th>Attività</th><th>Fabbisogno attività</th><th>Ore programmate</th><th>Copertura</th></tr></thead><tbody>${righe}<tr><td><b>Totale operativo${v.formazioneEsclusa?' (formazione esclusa)':''}</b></td><td>Massimo ${h(v.massimo)}</td><td><b>${h(v.ore)}</b></td><td>${v.scostamento==null?'—':v.scostamento>0.05?'Fuori budget':'Entro budget'}</td></tr></tbody></table></div><p style="margin-top:10px;font-size:.82rem">La copertura delle singole attività non indica il rispetto del budget totale. ${v.formazioneEsclusa?'La formazione è separata dalla produttività operativa e resta nel totale ore.':'Tutte le attività concorrono alla produttività.'} I turni che attraversano mezzanotte restano nel giorno di programmazione.</p>${v.colli==null?'<div class="alert awarn">Previsione colli assente: inseriscila per verificare il budget.</div>':''}</div></details>`;
 }
 const CONTROLLO_REPARTI_FASCE={ceste:'Lavaggio ceste',forno:'Lavaggio forno',vuoti:'Vuoti',grocery:'Grocery'};
 function chiaveRepartoControllo(r){
@@ -1902,7 +1905,8 @@ function htmlBudgetSettimanaleOrtofrutta(righe){
   const giorni=Array.from({length:7},(_,g)=>riepilogoOrtofruttaGiorno(righe,g)),h=n=>n==null?'—':n.toFixed(1)+' h';
   const riga=(nome,celle)=>`<tr><td><b>Ortofrutta — ${nome}</b></td>${celle.map(c=>`<td>${c}</td>`).join('')}</tr>`;
   return riga('Colli previsti',giorni.map(g=>g.colli??'—'))+
-    riga('Totale ore programmate',giorni.map(g=>h(g.ore)))+
+    riga('Totale ore con formazione',giorni.map(g=>h(g.oreTotali)))+
+    riga('Ore operative per produttività',giorni.map(g=>h(g.ore)))+
     riga('Massimo ore per obiettivo',giorni.map(g=>h(g.massimo)))+
     riga('Scostamento totale',giorni.map(g=>`<span class="copertura-giorno ${g.scostamento==null?'neutra':g.scostamento>0.05?'manca':'ok'}">${g.scostamento==null?'Non calcolabile':g.scostamento>0.05?'Esubero '+h(g.scostamento):'Disponibili '+h(Math.max(0,-g.scostamento))}</span>`))+
     riga('Produttività programmata',giorni.map(g=>`<span class="copertura-giorno ${g.prod==null||g.soglia==null?'neutra':g.prod<g.soglia?'manca':'ok'}">${g.prod==null?'—':g.prod.toFixed(1)+' colli/ora'}</span><br><small>Obiettivo ${g.soglia??'—'}</small>`));
