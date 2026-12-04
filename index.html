@@ -337,10 +337,6 @@ tr:hover td{background:#f4f8f5;}
       Programmazione
     </button>
     <button id="nav-giornata" onclick="showTab('giornata')">Gestione giornata Ortofrutta</button>
-    <button id="nav-controllo" onclick="showTab('controllo')">
-      <svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96L12 12.01l8.73-5.05"/><path d="M12 22.08V12"/></svg>
-      Colli Reali & Controllo
-    </button>
   </nav>
   <main id="mc"></main>
 </div>
@@ -631,7 +627,6 @@ function showTab(id){
   else if(id==='previsione')renderPrevisioneTab();
   else if(id==='appalto')renderProgrammazioneAppaltoTab();
   else if(id==='giornata')renderGestioneGiornataOF();
-  else if(id==='controllo')renderControlloTab();
 }
 
 // Utility date — lunedì della settimana di una data qualsiasi
@@ -653,7 +648,7 @@ function fmtDataIt(dataStr){
 }
 </script>
 
-<!-- Le funzioni delle singole schermate (renderConfigTab, renderPrevisioneTab, renderProgrammazioneTab, renderControlloTab) vengono aggiunte di seguito -->
+<!-- Le funzioni delle singole schermate (renderConfigTab, renderPrevisioneTab, renderProgrammazioneTab) vengono aggiunte di seguito -->
 <script>
 async function renderConfigTab(){
   APPALTO_LUNEDI=APPALTO_LUNEDI||lunediProssimaSettimana();
@@ -755,71 +750,6 @@ async function salvaPrevisione(){
 </script>
 
 <script>
-async function renderControlloTab(){
-  const oggi=new Date().toISOString().slice(0,10);
-  const lun=lunediSettimana(oggi);
-  document.getElementById('mc').innerHTML=`
-  <div class="card">
-    <div class="ct">Colli reali & controllo produttività</div>
-    <div class="fg" style="max-width:220px;margin-bottom:14px;"><label>Lunedì della settimana</label>
-      <input type="date" id="ctrl-lun" value="${lun}" onchange="caricaControlloSettimana()"></div>
-    <div id="ctrl-body"><div class="loading">⏳ Caricamento...</div></div>
-    <div class="brow"><button class="btn bp bsm" onclick="salvaColliReali()">💾 Salva colli reali</button></div>
-    <div id="ctrl-msg"></div>
-  </div>`;
-  await caricaControlloSettimana();
-}
-
-async function caricaControlloSettimana(){
-  const input=document.getElementById('ctrl-lun'),corpo=document.getElementById('ctrl-body');
-  if(!input||!corpo)return;
-  const versioneTab=CASSANO_TAB_VERSIONE,lun=input.value;
-  const giorni=[...Array(7)].map((_,i)=>addGiorni(lun,i));
-
-  const{data:obiettivi}=await sb.from('ObiettiviAttivitaOrtofrutta').select('*');
-  const obMap={};
-  (obiettivi||[]).forEach(o=>{obMap[o.ID_Attivita]=o.ObiettivoColliOra;});
-  const obiettivoVent=Number(obMap[ID_ATTIVITA_VENTILAZIONE])||0;
-
-  const{data:reali}=await sb.from('ColliRealiOrtofrutta').select('*').in('Data',giorni);
-  const realiMap={};
-  (reali||[]).forEach(r=>{realiMap[r.Data]=r.ColliReali;});
-
-  const{data:turni}=await sb.from('TurniOrtofruttaPianificati').select('*').in('Data',giorni).eq('ID_Attivita',ID_ATTIVITA_VENTILAZIONE);
-  const orePianMap={};
-  (turni||[]).forEach(t=>{orePianMap[t.Data]=(orePianMap[t.Data]||0)+(Number(t.OreTurno)||0);});
-
-  if(versioneTab!==CASSANO_TAB_VERSIONE||document.getElementById('ctrl-body')!==corpo||input.value!==lun)return;
-  const righe=giorni.map((g,i)=>{
-    const colliReali=realiMap[g];
-    let oreNecessarie=null, delta=null;
-    if(obiettivoVent>0&&colliReali!=null&&colliReali!==''){
-      oreNecessarie=Number(colliReali)/obiettivoVent;
-      const orePian=orePianMap[g]||0;
-      delta=orePian-oreNecessarie;
-    }
-    return `<tr>
-      <td>${GIORNI[i]} ${fmtDataIt(g)}</td>
-      <td><input type="number" step="1" data-data="${g}" class="reali-inp" value="${colliReali??''}" style="max-width:120px;"></td>
-      <td>${oreNecessarie!=null?oreNecessarie.toFixed(1)+' h':'—'}</td>
-      <td>${orePianMap[g]!=null?orePianMap[g].toFixed(1)+' h':'—'}</td>
-      <td>${delta!=null?`<span class="pill ${delta>0?'py':(delta<0?'pr':'pg')}">${delta>0?'−':'+'}${Math.abs(delta).toFixed(1)} h ${delta>0?'da togliere':(delta<0?'da aggiungere':'in linea')}</span>`:'—'}</td>
-    </tr>`;
-  }).join('');
-
-  document.getElementById('ctrl-body').innerHTML=`
-    ${obiettivoVent<=0?'<div class="alert awarn">Imposta prima l\'obiettivo colli/ora della Ventilazione in Configurazione per vedere il calcolo delle ore.</div>':''}
-    <div class="tw"><table><thead><tr><th>Giorno</th><th>Colli reali</th><th>Ore necessarie</th><th>Ore pianificate (Ventilazione)</th><th>Delta</th></tr></thead><tbody>${righe}</tbody></table></div>`;
-}
-
-async function salvaColliReali(){
-  const inputs=document.querySelectorAll('.reali-inp');
-  const righe=[...inputs].filter(i=>i.value!=='').map(i=>({Data:i.dataset.data,ColliReali:parseFloat(i.value)||0}));
-  if(!righe.length){toast('Niente da salvare.','warn');return;}
-  const{error}=await sb.from('ColliRealiOrtofrutta').upsert(righe,{onConflict:'Data'});
-  document.getElementById('ctrl-msg').innerHTML=error?`<div class="alert aerr">Errore: ${error.message}</div>`:`<div class="alert aok">✔ Colli reali salvati.</div>`;
-  if(!error)caricaControlloSettimana();
-}
 </script>
 
 <script>
