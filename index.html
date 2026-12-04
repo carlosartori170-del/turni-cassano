@@ -418,6 +418,7 @@ let REPARTI=[]; // catalogo reparti Cassano (sola lettura da Nexus)
 let ATTIVITA_TUTTE=[]; // catalogo attività Cassano, con ID_Reparto (sola lettura da Nexus)
 
 let DIPENDENTI=[]; // cache dipendenti attivi Cassano
+let DIPENDENTI_INATTIVI_CASSANO=new Set();
 let CATALOGO_PROGRAMMAZIONE_CASSANO=[];
 let REPARTI_PRINCIPALI_CASSANO=new Map();
 let CONFIG_REPARTO_CATALOGO='';
@@ -572,9 +573,11 @@ async function avviaApp(){
   await avviaSessione(data.session);
 }
 async function caricaDipendenti(){
-  const{data,error}=await sb.from('Dipendenti').select('*').eq('Attivo',true);
+  const{data,error}=await sb.from('Dipendenti').select('*');
   if(error){toast('Errore caricando dipendenti: '+error.message,'err');return;}
+  DIPENDENTI_INATTIVI_CASSANO=new Set((data||[]).filter(d=>d.Attivo===false).map(d=>String(d.ID_Dipendente)));
   DIPENDENTI=(data||[]).filter(d=>{
+    if(d.Attivo!==true)return false;
     const mag=d.Magazzini;
     if(Array.isArray(mag))return mag.map(Number).includes(ID_MAGAZZINO_CASSANO);
     return false;
@@ -1238,16 +1241,17 @@ async function caricaDatiOrtofruttaAppalto(){
   const lunediCaricato=APPALTO_LUNEDI;
   if(!SB_URL.includes('eqtyfnluswalfassmlxd')){APPALTO_MSG='Errore: project ID Supabase non valido.';return;}
   const date=[...Array(8)].map((_,i)=>addGiorni(APPALTO_LUNEDI,i));
-  const [ob,prev,param]=await Promise.all([
+  const [ob,prev,param,obReparto]=await Promise.all([
     sb.from('ObiettiviAttivitaOrtofrutta').select('*'),
     sb.from('PrevisioneColliOrtofrutta').select('*').in('Data',date),
-    sb.from('ParametriOrtofrutta').select('*').eq('ID',1).maybeSingle()
+    sb.from('ParametriOrtofrutta').select('*').eq('ID',1).maybeSingle(),
+    sb.from('ObiettiviReparto').select('ObiettivoColliOra').eq('ID_Magazzino',ID_MAGAZZINO_CASSANO).eq('ID_Reparto',ID_REPARTO_ORTOFRUTTA).maybeSingle()
   ]);
   if(APPALTO_LUNEDI!==lunediCaricato)return;
-  const errore=ob.error||prev.error||param.error;if(errore){APPALTO_OF_DATA={previsioni:{},obiettivi:{},percLegaggio:0,percNavetta:0,caricato:false};return;}
+  const errore=ob.error||prev.error||param.error||obReparto.error;if(errore){APPALTO_OF_DATA={previsioni:{},obiettivi:{},percLegaggio:0,percNavetta:0,caricato:false};return;}
   const obiettivi={};(ob.data||[]).forEach(o=>obiettivi[o.ID_Attivita]=Number(o.ObiettivoColliOra)||0);
   const previsioni={};(prev.data||[]).forEach(p=>previsioni[p.Data]=Number(p.ColliPrevisti)||0);
-  APPALTO_OF_DATA={previsioni,obiettivi,percLegaggio:Number(param.data?.PercentualeLegaggio)||0,percNavetta:Number(param.data?.PercentualeNavetta)||0,caricato:true};
+  APPALTO_OF_DATA={previsioni,obiettivi,obiettivoReparto:Number(obReparto.data?.ObiettivoColliOra)||null,percLegaggio:Number(param.data?.PercentualeLegaggio)||0,percNavetta:Number(param.data?.PercentualeNavetta)||0,caricato:true};
 }
 function renderTabsAppalto(){
   const el=document.getElementById('appalto-tabs');if(!el)return;
@@ -1558,18 +1562,45 @@ function renderDisponibilitaPersonaleAppalto(righeGiorno){
 }
 function rigaOrtofrutta(r){return String(r.id_reparto)===String(ID_REPARTO_ORTOFRUTTA)||/orto|frutta/i.test(r.reparto||'');}
 function rigaAttivita(r,id,nome){return(id!=null&&String(r.id_attivita)===String(id))||(nome&&new RegExp(nome,'i').test(r.attivita||''));}
+// Una sola base di calcolo per giornata, settimana e budget complessivo.
+function rigaDisponibileProgrammazione(r){
+  if(!r?.id_dipendente||!DIPENDENTI_INATTIVI_CASSANO.has(String(r.id_dipendente)))return true;
+  // Le settimane precedenti restano consultabili con i nominativi originali.
+  const oggi=new Date(),lunedi=new Date(oggi.getFullYear(),oggi.getMonth(),oggi.getDate());
+  lunedi.setDate(lunedi.getDate()-((lunedi.getDay()+6)%7));
+  const inizio=new Date(APPALTO_LUNEDI+'T00:00:00');
+  return inizio<lunedi;
+}
+function riepilogoOrtofruttaGiorno(righe,giorno){
+  const data=addGiorni(APPALTO_LUNEDI,giorno),colli=APPALTO_OF_DATA.previsioni[data]??null;
+  const valide=righe.filter(r=>Number(r.giorno)===giorno&&rigaOrtofrutta(r)&&rigaDisponibileProgrammazione(r)&&r.tipo!=='riposo'&&r.tipo!=='non_programmato'&&!r.virtuale&&(!turnoAssente(r)||r.tipo==='sostituzione'));
+  const soglia=Number(APPALTO_OF_DATA.obiettivoReparto)||null;
+  const obVent=Number(APPALTO_OF_DATA.obiettivi[ID_ATTIVITA_VENTILAZIONE])||0;
+  const vent=colli!=null&&obVent>0?colli/obVent:null;
+  const definizioni=[
+    ['ventilazione','Ventilazione pura',ID_ATTIVITA_VENTILAZIONE,'ventil',vent],
+    ['ricevimento','Ricevimento',ID_ATTIVITA_RICEVIMENTO,'ricev',Number(configDellaSettimana().ricevimento?.[giorno])||null],
+    ['legaggio','Legaggio',ID_ATTIVITA_LEGAGGIO,'legagg',vent==null?null:vent*(Number(APPALTO_OF_DATA.percLegaggio)||0)/100],
+    ['navetta','Navetta',ID_ATTIVITA_NAVETTA,'navett',vent==null?null:vent*(Number(APPALTO_OF_DATA.percNavetta)||0)/100],
+    ['formazione','Formazione',18,'formaz',null],['pulizie','Pulizie',19,'pulizi',null],
+    ['allestimento','Allestimento sala',21,'allest',null],['gestione','Gestione reparto',31,'gestione reparto',null]
+  ];
+  const usate=new Set();
+  const attivita=definizioni.map(([chiave,nome,id,pattern,necessarie])=>{
+    const selezionate=valide.filter(r=>!usate.has(r)&&rigaAttivita(r,id,pattern));
+    selezionate.forEach(r=>usate.add(r));
+    return{chiave,nome,necessarie,programmate:selezionate.reduce((t,r)=>t+durataTurno(r),0)};
+  });
+  attivita.push({chiave:'altre',nome:'Altre attività',necessarie:null,programmate:valide.filter(r=>!usate.has(r)).reduce((t,r)=>t+durataTurno(r),0)});
+  const ore=attivita.reduce((t,a)=>t+a.programmate,0),massimo=colli!=null&&soglia>0?colli/soglia:null;
+  return{data,colli,soglia,attivita,ore,massimo,scostamento:massimo==null?null:ore-massimo,prod:colli!=null&&ore>0?colli/ore:null};
+}
 function renderRiepilogoOrtofruttaAppalto(righeGiorno){
   const el=document.getElementById('appalto-of');if(!el)return;
-  const data=addGiorni(APPALTO_LUNEDI,APPALTO_GIORNO),colli=APPALTO_OF_DATA.previsioni[data];
-  const valide=righeGiorno.filter(r=>!turnoAssente(r)||r.tipo==='sostituzione');
-  const oreAtt=(id,nome)=>valide.filter(r=>rigaOrtofrutta(r)&&rigaAttivita(r,id,nome)).reduce((s,r)=>s+durataTurno(r),0);
-  const oreVent=oreAtt(ID_ATTIVITA_VENTILAZIONE,'ventil'),oreRic=oreAtt(ID_ATTIVITA_RICEVIMENTO,'ricev'),oreLeg=oreAtt(ID_ATTIVITA_LEGAGGIO,'legagg'),oreNav=oreAtt(ID_ATTIVITA_NAVETTA,'navett');
-  const obVent=APPALTO_OF_DATA.obiettivi[ID_ATTIVITA_VENTILAZIONE]||0,necessarieVent=colli!=null&&obVent>0?colli/obVent:null;
-  const budgetRic=Number(configDellaSettimana().ricevimento?.[APPALTO_GIORNO])||null;
-  const budgetLeg=necessarieVent==null?null:necessarieVent*APPALTO_OF_DATA.percLegaggio/100,budgetNav=necessarieVent==null?null:necessarieVent*APPALTO_OF_DATA.percNavetta/100;
-  const oreReparto=valide.filter(r=>rigaOrtofrutta(r)).reduce((s,r)=>s+durataTurno(r),0),prod=colli!=null&&oreReparto>0?colli/oreReparto:null,soglia=Number(configDellaSettimana().sogliaProduttivita)||115;
-  const cella=(budget,ore)=>{const p=budget>0?ore/budget*100:null,cls=p==null?'':p>=100?'pg':p>=80?'py':'pr';return `<td>${budget!=null?budget.toFixed(1)+' h':'—'}</td><td>${ore.toFixed(1)} h</td><td>${p!=null?`<span class="pill ${cls}">${p.toFixed(0)}%</span>`:'—'}</td>`;};
-  el.innerHTML=`<details class="cfg-section" ${attributiPannelloAppalto('ortofrutta',APPALTO_REPARTO==='Tutti'||/orto|frutta/i.test(APPALTO_REPARTO))}><summary>Controllo Ortofrutta — ${fmtDataIt(data)}</summary><div class="cfg-body"><div class="tw"><table><thead><tr><th>Attività</th><th>Ore necessarie/budget</th><th>Ore programmate</th><th>Copertura</th></tr></thead><tbody><tr><td>Ventilazione pura</td>${cella(necessarieVent,oreVent)}</tr><tr><td>Ricevimento <small>(budget fisso giornaliero)</small></td>${cella(budgetRic,oreRic)}</tr><tr><td>Legaggio</td>${cella(budgetLeg,oreLeg)}</tr><tr><td>Navetta</td>${cella(budgetNav,oreNav)}</tr></tbody></table></div><p style="margin-top:10px;font-size:.82rem;">Produttività complessiva: ${prod!=null?`<span class="pill ${prod>=soglia?'pg':'pr'}">${prod.toFixed(1)} colli/ora</span> su soglia ${soglia}`:'—'}${colli==null?' · previsione colli non presente':''}</p></div></details>`;
+  const v=riepilogoOrtofruttaGiorno(righeGiorno,APPALTO_GIORNO),h=n=>n==null?'—':n.toFixed(1)+' h';
+  const righe=v.attivita.map(a=>`<tr><td>${a.nome}</td><td>${h(a.necessarie)}</td><td>${h(a.programmate)}</td><td>${a.necessarie>0?((a.programmate/a.necessarie)*100).toFixed(0)+'%':'Senza budget specifico'}</td></tr>`).join('');
+  const classe=v.scostamento==null?'awarn':v.scostamento>0.05?'aerr':'aok';
+  el.innerHTML=`<details class="cfg-section" ${attributiPannelloAppalto('ortofrutta',APPALTO_REPARTO==='Tutti'||/orto|frutta/i.test(APPALTO_REPARTO))}><summary>Controllo Ortofrutta — ${fmtDataIt(v.data)}</summary><div class="cfg-body"><div class="alert ${classe}"><b>Totale reparto: ${h(v.ore)}</b> · Massimo per obiettivo: ${h(v.massimo)} · ${v.scostamento==null?'Budget non calcolabile':v.scostamento>0.05?'Esubero: '+h(v.scostamento):'Ore disponibili: '+h(Math.max(0,-v.scostamento))}<br>Colli previsti: ${v.colli??'—'} · Produttività programmata: <b>${v.prod==null?'—':v.prod.toFixed(1)} colli/ora</b> · Obiettivo gestionale: ${v.soglia??'non disponibile'}</div><div class="tw"><table><thead><tr><th>Attività</th><th>Fabbisogno attività</th><th>Ore programmate</th><th>Copertura</th></tr></thead><tbody>${righe}<tr><td><b>Totale reparto</b></td><td>Massimo ${h(v.massimo)}</td><td><b>${h(v.ore)}</b></td><td>${v.scostamento==null?'—':v.scostamento>0.05?'Fuori budget':'Entro budget'}</td></tr></tbody></table></div><p style="margin-top:10px;font-size:.82rem">La copertura delle singole attività non indica il rispetto del budget totale. Tutte le attività concorrono alla produttività. I turni che attraversano mezzanotte restano nel giorno di programmazione.</p>${v.colli==null?'<div class="alert awarn">Previsione colli assente: inseriscila per verificare il budget.</div>':''}</div></details>`;
 }
 const CONTROLLO_REPARTI_FASCE={ceste:'Lavaggio ceste',forno:'Lavaggio forno',vuoti:'Vuoti',grocery:'Grocery'};
 function chiaveRepartoControllo(r){
@@ -1713,6 +1744,7 @@ function htmlCoperturaFasce(esito,aperto,righeSettimana){
 }
 function calcolaControlloCarico(righeSettimana){const richieste=Number(configDellaSettimana().carico?.[APPALTO_GIORNO])||0,programmate=righeValideCopertura(righeSettimana).filter(r=>r.giorno===APPALTO_GIORNO&&chiaveRepartoControllo(r)==='carico').reduce((s,r)=>s+durataTurno(r),0),mancanti=Math.max(0,richieste-programmate),aggiunte=Math.max(0,programmate-richieste);return{richieste,programmate,mancanti,aggiunte,completo:richieste>0&&mancanti<0.01&&aggiunte<0.01};}
 function renderControlliRepartiAppalto(righeSettimana){
+  righeSettimana=righeSettimana.filter(rigaDisponibileProgrammazione);
   const el=document.getElementById('appalto-controlli');if(!el)return;const esiti=Object.keys(CONTROLLO_REPARTI_FASCE).map(k=>calcolaCoperturaFasce(k,righeSettimana)),carico=calcolaControlloCarico(righeSettimana);
   const repartoSelezionato=REPARTI.find(r=>nomeReparto(r)===APPALTO_REPARTO),idRepartoSelezionato=Number(repartoSelezionato?.ID_Reparto)||0;
   const filtro=idRepartoSelezionato===ID_REPARTO_ECONOMIA?'forno':idRepartoSelezionato===ID_REPARTO_LAVAGGIO?'ceste':chiaveRepartoControllo({reparto:APPALTO_REPARTO,attivita:''});
@@ -1863,28 +1895,20 @@ function renderVistaSettimanaleAppalto(settimana){
   return `<div class="vista-settimanale-intro"><b>Programmazione settimanale</b><span>${istruzione}</span></div><div class="tw griglia-settimanale-wrap"><table class="griglia-settimanale"><thead><tr><th>Persona</th>${testa}</tr></thead><tbody>${righe||'<tr><td colspan="8" class="empty">Nessuna persona corrisponde ai filtri selezionati.</td></tr>'}</tbody></table></div>`;
 }
 function calcolaCoperturaSettimanaleOrtofrutta(righeSettimana){
-  const definizioni=[
-    {chiave:'ventilazione',nome:'Ortofrutta — Ventilazione pura',valori:[]},
-    {chiave:'ricevimento',nome:'Ortofrutta — Ricevimento',valori:[]},
-    {chiave:'legaggio',nome:'Ortofrutta — Legaggio',valori:[]},
-    {chiave:'navetta',nome:'Ortofrutta — Navetta',valori:[]}
-  ];
-  for(let g=0;g<7;g++){
-    const data=addGiorni(APPALTO_LUNEDI,g),colli=APPALTO_OF_DATA.previsioni[data];
-    const valide=righeSettimana.filter(r=>Number(r.giorno)===g&&(!turnoAssente(r)||r.tipo==='sostituzione'));
-    const oreAtt=(id,nome)=>valide.filter(r=>rigaOrtofrutta(r)&&rigaAttivita(r,id,nome)).reduce((tot,r)=>tot+durataTurno(r),0);
-    const obVent=Number(APPALTO_OF_DATA.obiettivi[ID_ATTIVITA_VENTILAZIONE])||0,necessarieVent=colli!=null&&obVent>0?colli/obVent:null;
-    const valori={
-      ventilazione:{necessarie:necessarieVent,programmate:oreAtt(ID_ATTIVITA_VENTILAZIONE,'ventil')},
-      ricevimento:{necessarie:Number(configDellaSettimana().ricevimento?.[g])||null,programmate:oreAtt(ID_ATTIVITA_RICEVIMENTO,'ricev')},
-      legaggio:{necessarie:necessarieVent==null?null:necessarieVent*(Number(APPALTO_OF_DATA.percLegaggio)||0)/100,programmate:oreAtt(ID_ATTIVITA_LEGAGGIO,'legagg')},
-      navetta:{necessarie:necessarieVent==null?null:necessarieVent*(Number(APPALTO_OF_DATA.percNavetta)||0)/100,programmate:oreAtt(ID_ATTIVITA_NAVETTA,'navett')}
-    };
-    definizioni.forEach(d=>d.valori.push(valori[d.chiave]));
-  }
-  return definizioni;
+  const giorni=Array.from({length:7},(_,g)=>riepilogoOrtofruttaGiorno(righeSettimana,g));
+  return giorni[0].attivita.map((a,i)=>({chiave:a.chiave,nome:'Ortofrutta — '+a.nome,valori:giorni.map(g=>g.attivita[i])}));
+}
+function htmlBudgetSettimanaleOrtofrutta(righe){
+  const giorni=Array.from({length:7},(_,g)=>riepilogoOrtofruttaGiorno(righe,g)),h=n=>n==null?'—':n.toFixed(1)+' h';
+  const riga=(nome,celle)=>`<tr><td><b>Ortofrutta — ${nome}</b></td>${celle.map(c=>`<td>${c}</td>`).join('')}</tr>`;
+  return riga('Colli previsti',giorni.map(g=>g.colli??'—'))+
+    riga('Totale ore programmate',giorni.map(g=>h(g.ore)))+
+    riga('Massimo ore per obiettivo',giorni.map(g=>h(g.massimo)))+
+    riga('Scostamento totale',giorni.map(g=>`<span class="copertura-giorno ${g.scostamento==null?'neutra':g.scostamento>0.05?'manca':'ok'}">${g.scostamento==null?'Non calcolabile':g.scostamento>0.05?'Esubero '+h(g.scostamento):'Disponibili '+h(Math.max(0,-g.scostamento))}</span>`))+
+    riga('Produttività programmata',giorni.map(g=>`<span class="copertura-giorno ${g.prod==null||g.soglia==null?'neutra':g.prod<g.soglia?'manca':'ok'}">${g.prod==null?'—':g.prod.toFixed(1)+' colli/ora'}</span><br><small>Obiettivo ${g.soglia??'—'}</small>`));
 }
 function renderCoperturaSettimanaleAppalto(righeSettimana){
+  righeSettimana=righeSettimana.filter(rigaDisponibileProgrammazione);
   const vecchio=APPALTO_GIORNO,repSelezionato=REPARTI.find(r=>nomeReparto(r)===APPALTO_REPARTO),id=Number(repSelezionato?.ID_Reparto)||0,chiave=id===ID_REPARTO_ECONOMIA?'forno':id===ID_REPARTO_LAVAGGIO?'ceste':chiaveRepartoControllo({reparto:APPALTO_REPARTO,attivita:''}),mostraOrtofrutta=APPALTO_REPARTO==='Tutti'||id===ID_REPARTO_ORTOFRUTTA,mostraCarico=APPALTO_REPARTO==='Tutti'||chiave==='carico',reps=id===ID_REPARTO_ORTOFRUTTA||chiave==='carico'?[]:(chiave&&CONTROLLO_REPARTI_FASCE[chiave]?[chiave]:Object.keys(CONTROLLO_REPARTI_FASCE)),risultati={},risultatiCarico=[];
   try{
     reps.forEach(rep=>{risultati[rep]=[];for(let g=0;g<7;g++){APPALTO_GIORNO=g;risultati[rep].push(calcolaCoperturaFasce(rep,righeSettimana));}});
@@ -1894,7 +1918,7 @@ function renderCoperturaSettimanaleAppalto(righeSettimana){
   const cellaCarico=e=>{const titolo=`Necessarie ${e.richieste.toFixed(1)} h · Programmate ${e.programmate.toFixed(1)} h`;if(e.mancanti)return `<span class="copertura-giorno manca" title="${titolo}">−${e.mancanti.toFixed(1)} h</span>`;if(e.aggiunte)return `<span class="copertura-giorno extra" title="${titolo}">+${e.aggiunte.toFixed(1)} h</span>`;if(e.richieste)return `<span class="copertura-giorno ok" title="${titolo}">Coperta</span>`;return `<span class="copertura-giorno neutra" title="${titolo}">—</span>`;};
   const cellaOrtofrutta=v=>{if(v.necessarie==null)return v.programmate>0?`<span class="copertura-giorno neutra">${v.programmate.toFixed(1)} h prog.</span>`:'<span class="copertura-giorno neutra">—</span>';const differenza=v.programmate-v.necessarie;if(differenza>0.05)return `<span class="copertura-giorno extra">+${differenza.toFixed(1)} h</span>`;if(differenza<-0.05)return `<span class="copertura-giorno manca">−${Math.abs(differenza).toFixed(1)} h</span>`;return '<span class="copertura-giorno ok">Coperta</span>';};
   const bodyCarico=mostraCarico?`<tr><td><b>Carico</b></td>${risultatiCarico.map(v=>`<td>${cellaCarico(v)}</td>`).join('')}</tr>`:'';
-  const bodyOrtofrutta=mostraOrtofrutta?calcolaCoperturaSettimanaleOrtofrutta(righeSettimana).map(r=>`<tr><td><b>${r.nome}</b></td>${r.valori.map(v=>`<td>${cellaOrtofrutta(v)}</td>`).join('')}</tr>`).join(''):'';
+  const bodyOrtofrutta=mostraOrtofrutta?htmlBudgetSettimanaleOrtofrutta(righeSettimana)+calcolaCoperturaSettimanaleOrtofrutta(righeSettimana).map(r=>`<tr><td><b>${r.nome}</b></td>${r.valori.map(v=>`<td>${cellaOrtofrutta(v)}</td>`).join('')}</tr>`).join(''):'';
   const bodyReparti=reps.map(rep=>`<tr><td><b>${CONTROLLO_REPARTI_FASCE[rep]}</b></td>${risultati[rep].map(celle).map(x=>`<td>${x}</td>`).join('')}</tr>`).join('');
   const el=document.getElementById('appalto-controlli');if(el)el.innerHTML=`<details class="cfg-section" open><summary>Copertura settimanale ${APPALTO_REPARTO==='Tutti'?'dei reparti':'— '+testoHtmlAppalto(APPALTO_REPARTO)}</summary><div class="cfg-body"><div class="tw"><table class="copertura-settimanale"><thead><tr><th>Reparto / attività</th>${GIORNI.map(g=>`<th>${g.slice(0,3)}</th>`).join('')}</tr></thead><tbody>${bodyCarico+bodyOrtofrutta+bodyReparti}</tbody></table></div></div></details>`;
 }
@@ -2457,7 +2481,7 @@ function datiStampaTurniAppalto(){
     return persone.get(chiave);
   };
   (settimana.righe||[]).forEach(r=>{
-    if(r.tipo==='non_programmato'||r.virtuale)return;
+    if(r.tipo==='non_programmato'||r.virtuale||!rigaDisponibileProgrammazione(r))return;
     const nome=nomeVisualizzatoRigaAppalto(r),persona=aggiungiPersona(r.id_dipendente,nome);if(!persona)return;
     const giorno=Number(r.giorno);if(!Number.isInteger(giorno)||giorno<0||giorno>6)return;
     const cella=persona.giorni[giorno];
