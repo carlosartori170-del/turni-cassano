@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- build-pages: due-attivita-lavaggio-20261119 -->
+<!-- build-pages: sessione-bozza-20261210 -->
 <html lang="it">
 <head>
 <meta charset="UTF-8">
@@ -562,6 +562,31 @@ function mostraLogin(messaggio=''){
   SESSIONE_CASSANO=null;document.getElementById('app').style.display='none';document.getElementById('auth-screen').style.display='flex';
   document.getElementById('auth-msg').innerHTML=messaggio?`<div class="alert aerr">${messaggio}</div>`:'';
 }
+
+let CASSANO_RIENTRO_BOZZA=null;
+function richiediRientroCassano(){
+  if(!CASSANO_RIENTRO_BOZZA)CASSANO_RIENTRO_BOZZA={id:SESSIONE_CASSANO?.user?.id||null,email:SESSIONE_CASSANO?.user?.email||''};
+  const ok=salvaSettimaneAppalto({silenzioso:true});
+  clearTimeout(APPALTO_AUTOSAVE_TIMER);
+  mostraLogin('Sessione terminata. Accedi nuovamente con lo stesso account: la programmazione resta in memoria. '+(ok?'Bozza conservata su questo computer.':'Non chiudere questa pagina: la memoria locale non è disponibile.'));
+  document.getElementById('auth-email').value=CASSANO_RIENTRO_BOZZA.email;
+  document.getElementById('auth-password').value='';
+}
+async function verificaSessioneSalvataggioCassano(){
+  if(CASSANO_RIENTRO_BOZZA)return false;
+  if(!projectIdValido())return false;
+  try{
+    let {data,error}=await sb.auth.getSession();
+    if(error)throw error;
+    let sessione=data?.session;
+    if(sessione&&sessione.expires_at*1000<Date.now()+60000){
+      const rinnovo=await sb.auth.refreshSession();if(rinnovo.error)throw rinnovo.error;sessione=rinnovo.data?.session;
+    }
+    if(!sessione||!responsabileAutorizzato(sessione)||SESSIONE_CASSANO?.user?.id&&sessione.user.id!==SESSIONE_CASSANO.user.id){richiediRientroCassano();return false;}
+    SESSIONE_CASSANO=sessione;return true;
+  }catch(error){if([400,401,403].includes(Number(error?.status))){richiediRientroCassano();return false;}statoSync('Sessione non verificata');toast('Impossibile verificare la sessione. Bozza mantenuta: riprova Salva settimana.','err');return false;}
+}
+
 async function accediResponsabile(event){
   event.preventDefault();if(!projectIdValido()){mostraLogin('Project ID Supabase non valido.');return;}
   const pulsante=document.getElementById('auth-submit');pulsante.disabled=true;pulsante.textContent='Accesso…';
@@ -570,6 +595,13 @@ async function accediResponsabile(event){
   pulsante.disabled=false;pulsante.textContent='Accedi';
   if(error){mostraLogin('Accesso non riuscito: '+error.message);return;}
   if(!responsabileAutorizzato(data.session)){await sb.auth.signOut();mostraLogin('Account valido ma non autorizzato al programmatore Cassano.');return;}
+  if(CASSANO_RIENTRO_BOZZA){
+    if(CASSANO_RIENTRO_BOZZA.id&&data.session.user.id!==CASSANO_RIENTRO_BOZZA.id){mostraLogin('Accedi con lo stesso account che stava modificando la bozza.');return;}
+    SESSIONE_CASSANO=data.session;CASSANO_RIENTRO_BOZZA=null;
+    document.getElementById('auth-password').value='';
+    document.getElementById('auth-screen').style.display='none';document.getElementById('app').style.display='block';
+    statoSync('Accesso ripristinato');toast('Bozza mantenuta. Premi Salva settimana per salvarla online.');return;
+  }
   await avviaSessione(data.session);
 }
 async function esciResponsabile(){await sb.auth.signOut();mostraLogin('');}
@@ -980,7 +1012,7 @@ async function sincronizzaSettimanaCassano(lunedi){
 async function salvaSettimanaSupabaseBase(motivoStorico='salvataggio settimana',lunedi=APPALTO_LUNEDI){
   const locale=APPALTO_SETTIMANE[lunedi];if(!locale){toast('Prima crea la settimana.','warn');return false;}
   const settimana=structuredClone(locale);
-  if(!SESSIONE_CASSANO||!projectIdValido()){toast('Sessione Supabase non valida.','err');return false;}
+  if(!await verificaSessioneSalvataggioCassano())return false;
   normalizzaRighePlanner(settimana);
   const incompatibili=(settimana.righe||[]).filter(r=>!turnoConRepartoAttivitaValido(r));
   if(incompatibili.length){statoSync('Salvataggio bloccato');toast(`Salvataggio bloccato: ${incompatibili.length} fasce hanno un'attività non compatibile con il reparto. Correggile prima di salvare.`,'err');return false;}
@@ -990,7 +1022,7 @@ async function salvaSettimanaSupabaseBase(motivoStorico='salvataggio settimana',
     sb.from('SettimaneCassano').select('*').eq('Lunedi',lunedi).maybeSingle(),
     leggiTurniCassanoCompleti(lunedi)
   ]);
-  if(eStoricoTestata||eStoricoRighe){statoSync('Salvataggio interrotto');toast('Impossibile leggere la settimana completa prima del salvataggio. Bozza mantenuta: '+(eStoricoTestata||eStoricoRighe).message,'err');return false;}
+  if(eStoricoTestata||eStoricoRighe){if(!await verificaSessioneSalvataggioCassano())return false;statoSync('Salvataggio interrotto');toast('Impossibile leggere la settimana completa prima del salvataggio. Bozza mantenuta: '+(eStoricoTestata||eStoricoRighe).message,'err');return false;}
   else if(testataPrecedente||(righePrecedenti||[]).length){
     const{error:eStorico}=await sb.from('StoricoSettimaneCassano').insert({
       Settimana:lunedi,
