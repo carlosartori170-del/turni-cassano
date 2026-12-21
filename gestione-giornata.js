@@ -33,6 +33,14 @@ function calcolaGestioneGiornataOF(fonte,disponibilita,colli){
       if(stato==='parziale'){const raw=disp.ore?.[a.chiave];ore=raw==null||raw===''?a.ore:Number(raw);if(!Number.isFinite(ore)||ore<0||ore>a.ore){errori.push('Ore disponibili non valide per '+p.nome+' · '+a.nome);ore=a.ore;}}
       const tot=attivita.get(a.chiave);if(p.rinforzo)tot.aggiunte=(tot.aggiunte||0)+ore;else tot.programmate+=a.ore;tot.disponibili+=ore;
     }
+    if(!p.rinforzo&&['presente','parziale'].includes(stato)){
+      for(const a of disp.extraOF||[]){
+        if(!Number.isFinite(a.ore)||a.ore<=0){errori.push('Controlla le ore aggiunte per '+p.nome);continue;}
+        if(!attivita.has(a.chiave))attivita.set(a.chiave,{chiave:a.chiave,id:a.id,nome:a.nome,programmate:0,disponibili:0,budget:null});
+        const tot=attivita.get(a.chiave);
+        tot.aggiunte=(tot.aggiunte||0)+a.ore;tot.disponibili+=a.ore;
+      }
+    }
   }
   const righe=[...attivita.values()].map(a=>({...a,assenti:a.programmate+(a.aggiunte||0)-a.disponibili,delta:a.budget==null?null:a.disponibili-a.budget}));
   const escl=!!extra.escludiFormazione,operative=righe.filter(a=>!(escl&&a.id===18)),oreTotali=righe.reduce((t,a)=>t+a.disponibili,0),oreOperative=operative.reduce((t,a)=>t+a.disponibili,0),massimo=q!=null&&target>0?q/target:null;
@@ -82,7 +90,7 @@ function disegnaGestioneGiornataOF(){
   const cont=document.getElementById('ops-content');if(!cont||!OPS_OF)return;
   const o=OPS_OF,f=o.fonte,persone=opsPersone(f);
   cont.innerHTML=`<div class="card"><div class="ct">1. Carico di lavoro</div><p>Previsione salvata: <b>${f.colliPrevisti==null?'non presente':Number(f.colliPrevisti).toLocaleString('it-IT')+' colli'}</b></p><label>Colli confermati da lavorare <input type="number" min="0" step="1" id="ops-colli" value="${o.colli??''}" placeholder="Usa la previsione se non aggiornati" oninput="aggiornaColliGestioneOF(this.value)"></label><p class="cfg-note">È il volume del ciclo programmato, non il totale di produzione 00–24. Il valore resta soltanto in questa sezione.</p></div>
-  <div class="card"><div class="ct">2. Disponibilità del personale</div><p>Segna chi manca. Per disponibilità parziale indica le ore rimaste in ogni mansione, senza scegliere ancora le fasce orarie.</p><div class="brow"><label for="ops-cerca-persona">Cerca persona</label><input id="ops-cerca-persona" type="search" placeholder="Nome o cognome…" value="${opsEscape(o.filtroPersona||'')}" oninput="filtraPersoneGestioneOF(this.value)"><button class="btn bo" type="button" onclick="azzeraFiltroPersoneOF()">Mostra tutti</button><button type="button" class="btn bp" onclick="opsApriRinforzo()">+ Aggiungi persona</button><span id="ops-esito-filtro" role="status" aria-live="polite"></span></div><div class="tw"><table><thead><tr><th>Persona</th><th>Mansioni Ortofrutta</th><th>Disponibilità</th><th>Ore rimaste per mansione</th></tr></thead><tbody>${persone.map((p,i)=>{const d=o.disponibilita[p.chiave]||opsDisponibilitaDefault(f,p);return `<tr data-ops-persona="${opsEscape(p.nome)}"><td><b>${opsEscape(p.nome)}</b>${p.rinforzo?`<br><small>Rinforzo · ID ${opsEscape(p.chiave.slice(3))}</small><br><button class="btn bo bsm" onclick="opsApriRinforzo(${i})">Modifica</button> <button class="btn bo bsm" onclick="opsTogliRinforzo(${i})">Rimuovi</button>`:''}${f.assenze?.[p.chiave]?'<br><small>Assenza già registrata in Nexus</small>':''}</td><td>${[...p.attivita.values()].map(a=>opsEscape(a.nome)+' · '+a.ore.toFixed(2)+' h').join('<br>')}</td><td><select aria-label="Disponibilità ${opsEscape(p.nome)}" onchange="aggiornaPersonaGestioneOF(${i},this.value)">${Object.entries(OPS_OF_STATI).map(([v,n])=>`<option value="${v}" ${v===d.stato?'selected':''}>${n}</option>`).join('')}</select></td><td>${d.stato==='parziale'?[...p.attivita.values()].map((a,j)=>`<label style="display:block">${opsEscape(a.nome)} <input aria-label="Ore disponibili ${opsEscape(p.nome+' '+a.nome)}" type="number" min="0" max="${a.ore}" step="0.25" style="width:90px" value="${d.ore?.[a.chiave]??a.ore}" oninput="aggiornaOrePersonaGestioneOF(${i},${j},this.value)"> / ${a.ore.toFixed(2)} h</label>`).join(''):['assente','malattia','non_presentato'].includes(d.stato)?'0 h':'Tutte le ore indicate'}</td></tr>`;}).join('')||'<tr><td colspan="4">Nessun turno Ortofrutta nella giornata selezionata.</td></tr>'}</tbody></table></div></div>
+  <div class="card"><div class="ct">2. Disponibilità del personale</div><p>Segna chi manca. Per disponibilità parziale indica le ore rimaste in ogni mansione, senza scegliere ancora le fasce orarie.</p><div class="brow"><label for="ops-cerca-persona">Cerca persona</label><input id="ops-cerca-persona" type="search" placeholder="Nome o cognome…" value="${opsEscape(o.filtroPersona||'')}" oninput="filtraPersoneGestioneOF(this.value)"><button class="btn bo" type="button" onclick="azzeraFiltroPersoneOF()">Mostra tutti</button><button type="button" class="btn bp" onclick="opsApriRinforzo()">+ Aggiungi persona</button><span id="ops-esito-filtro" role="status" aria-live="polite"></span></div><div class="tw"><table><thead><tr><th>Persona</th><th>Mansioni Ortofrutta</th><th>Disponibilità</th><th>Ore rimaste per mansione</th></tr></thead><tbody>${persone.map((p,i)=>{const d=o.disponibilita[p.chiave]||opsDisponibilitaDefault(f,p);return `<tr data-ops-persona="${opsEscape(p.nome)}"><td><b>${opsEscape(p.nome)}</b>${p.rinforzo?`<br><small>Rinforzo · ID ${opsEscape(p.chiave.slice(3))}</small><br><button class="btn bo bsm" onclick="opsApriRinforzo(${i})">Modifica</button> <button class="btn bo bsm" onclick="opsTogliRinforzo(${i})">Rimuovi</button>`:opsRiepilogoExtraOF(p,d,i)}${f.assenze?.[p.chiave]?'<br><small>Assenza già registrata in Nexus</small>':''}</td><td>${[...p.attivita.values()].map(a=>opsEscape(a.nome)+' · '+a.ore.toFixed(2)+' h').join('<br>')}</td><td><select aria-label="Disponibilità ${opsEscape(p.nome)}" onchange="aggiornaPersonaGestioneOF(${i},this.value)">${Object.entries(OPS_OF_STATI).map(([v,n])=>`<option value="${v}" ${v===d.stato?'selected':''}>${n}</option>`).join('')}</select></td><td>${d.stato==='parziale'?[...p.attivita.values()].map((a,j)=>`<label style="display:block">${opsEscape(a.nome)} <input aria-label="Ore disponibili ${opsEscape(p.nome+' '+a.nome)}" type="number" min="0" max="${a.ore}" step="0.25" style="width:90px" value="${d.ore?.[a.chiave]??a.ore}" oninput="aggiornaOrePersonaGestioneOF(${i},${j},this.value)"> / ${a.ore.toFixed(2)} h</label>`).join(''):['assente','malattia','non_presentato'].includes(d.stato)?'0 h':'Tutte le ore indicate'}</td></tr>`;}).join('')||'<tr><td colspan="4">Nessun turno Ortofrutta nella giornata selezionata.</td></tr>'}</tbody></table></div></div>
   <div id="ops-risultato"></div><div id="ops-consigli"></div><div class="card"><div class="ct">Note e salvataggio</div><label>Note operative <textarea id="ops-note" maxlength="2000" rows="3" style="width:100%" oninput="OPS_OF.note=this.value;OPS_OF.dirty=true;aggiornaStatoSalvataggioOF()">${opsEscape(o.note)}</textarea></label><div class="brow"><button id="ops-salva" class="btn bp" onclick="salvaGestioneGiornataOF()">Salva situazione giornata</button><button class="btn bo" onclick="aggiornaFonteGestioneOF()">Aggiorna riferimento dal programma</button><span id="ops-stato" aria-live="polite"></span></div><p class="cfg-note">Il salvataggio riguarda solo questa valutazione. Non modifica turni, colli di produzione o assenze ufficiali. Riferimento catturato: ${opsEscape(new Date(f.catturataIl).toLocaleString('it-IT'))}.</p></div>`;
   filtraPersoneGestioneOF(o.filtroPersona||'');
   aggiornaRisultatoGestioneOF();
@@ -98,7 +106,7 @@ function aggiornaRisultatoGestioneOF(){
   if(!(Number(f.obiettivoVent)>0)||!(Number(f.obiettivoReparto)>0))avvisi.push('Obiettivi mancanti: aggiorna la configurazione e il riferimento.');
   if(r.budgetIncompleti.length)avvisi.push('Budget non definito per: '+r.budgetIncompleti.map(a=>a.nome).join(', ')+'. Le relative ore sono mantenute nel confronto complessivo.');
   if(r.esuberoBudget>.01)avvisi.push('Anche rispettando i budget delle mansioni restano '+h(r.esuberoBudget)+' oltre il limite complessivo. Il rispetto dei singoli budget non basta a raggiungere '+f.obiettivoReparto+' colli/ora.');
-  document.getElementById('ops-risultato').innerHTML=`<div class="card"><div class="ct">3. Indicazioni per la giornata</div>${r.errori.map(e=>'<div class="alert aerr">'+opsEscape(e)+'</div>').join('')}${avvisi.map(e=>'<div class="alert awarn">'+opsEscape(e)+'</div>').join('')}<p style="font-size:15px;line-height:1.5"><b>${opsEscape(opsBilancioChiaroOF(r))}</b></p><div class="stats"><div class="stat"><div class="n">${h(r.oreOperative)}</div><div class="l">Ore operative disponibili</div></div><div class="stat"><div class="n">${h(r.massimo)}</div><div class="l">Limite per ${f.obiettivoReparto??'—'} colli/ora</div></div><div class="stat"><div class="n">${r.prod==null?'—':r.prod.toFixed(1)}</div><div class="l">Colli/ora attesi</div></div><div class="stat ${r.ridurre>0?'err':''}"><div class="n">${r.ridurre==null?'—':r.ridurre>0?h(r.ridurre):h(r.margine)}</div><div class="l">${r.ridurre>0?'Da recuperare sul totale':'Margine rispetto al limite'}</div></div></div><p>Totale disponibile con formazione: <b>${h(r.oreTotali)}</b>. ${r.formazioneEsclusa?'La formazione è esclusa dal calcolo operativo.':'La formazione è compresa nel calcolo operativo.'}</p><div class="tw"><table><thead><tr><th>Mansione</th><th>Programmate</th><th>Mancanti</th><th>Rinforzi</th><th>Disponibili</th><th>Budget aggiornato</th><th>Indicazione</th></tr></thead><tbody>${r.righe.map(a=>`<tr><td>${opsEscape(a.nome)}</td><td>${h(a.programmate)}</td><td>${h(a.assenti)}</td><td>${h(a.aggiunte||0)}</td><td>${h(a.disponibili)}</td><td>${h(a.budget)}</td><td>${a.id===18&&r.formazioneEsclusa?'Formazione separata':a.delta==null?'Budget da definire':a.delta>.01?'<span class="pill pr">'+h(a.delta)+' oltre budget</span>':a.delta<-.01?'<span class="pill py">'+h(-a.delta)+' da valutare per copertura</span>':'In linea'}</td></tr>`).join('')}</tbody></table></div><p class="cfg-note">Le differenze per mansione e lo scostamento totale sono due confronti distinti: non sommarli. Le ore mancanti non indicano una sostituzione automatica; la copertura per fascia oraria resta da verificare dal responsabile.</p></div>`;
+  document.getElementById('ops-risultato').innerHTML=`<div class="card"><div class="ct">3. Indicazioni per la giornata</div>${r.errori.map(e=>'<div class="alert aerr">'+opsEscape(e)+'</div>').join('')}${avvisi.map(e=>'<div class="alert awarn">'+opsEscape(e)+'</div>').join('')}<p style="font-size:15px;line-height:1.5"><b>${opsEscape(opsBilancioChiaroOF(r))}</b></p><div class="stats"><div class="stat"><div class="n">${h(r.oreOperative)}</div><div class="l">Ore operative disponibili</div></div><div class="stat"><div class="n">${h(r.massimo)}</div><div class="l">Limite per ${f.obiettivoReparto??'—'} colli/ora</div></div><div class="stat"><div class="n">${r.prod==null?'—':r.prod.toFixed(1)}</div><div class="l">Colli/ora attesi</div></div><div class="stat ${r.ridurre>0?'err':''}"><div class="n">${r.ridurre==null?'—':r.ridurre>0?h(r.ridurre):h(r.margine)}</div><div class="l">${r.ridurre>0?'Da recuperare sul totale':'Margine rispetto al limite'}</div></div></div><p>Totale disponibile con formazione: <b>${h(r.oreTotali)}</b>. ${r.formazioneEsclusa?'La formazione è esclusa dal calcolo operativo.':'La formazione è compresa nel calcolo operativo.'}</p><div class="tw"><table><thead><tr><th>Mansione</th><th>Programmate</th><th>Mancanti</th><th>Ore aggiunte</th><th>Disponibili</th><th>Budget aggiornato</th><th>Indicazione</th></tr></thead><tbody>${r.righe.map(a=>`<tr><td>${opsEscape(a.nome)}</td><td>${h(a.programmate)}</td><td>${h(a.assenti)}</td><td>${h(a.aggiunte||0)}</td><td>${h(a.disponibili)}</td><td>${h(a.budget)}</td><td>${a.id===18&&r.formazioneEsclusa?'Formazione separata':a.delta==null?'Budget da definire':a.delta>.01?'<span class="pill pr">'+h(a.delta)+' oltre budget</span>':a.delta<-.01?'<span class="pill py">'+h(-a.delta)+' da valutare per copertura</span>':'In linea'}</td></tr>`).join('')}</tbody></table></div><p class="cfg-note">Le differenze per mansione e lo scostamento totale sono due confronti distinti: non sommarli. Le ore mancanti non indicano una sostituzione automatica; la copertura per fascia oraria resta da verificare dal responsabile.</p></div>`;
   document.getElementById('ops-salva').disabled=r.errori.length>0;aggiornaStatoSalvataggioOF();disegnaConsigliOF(r);return r;
 }
 async function aggiornaFonteGestioneOF(){
@@ -133,14 +141,15 @@ function calcolaConsigliOF(fonte,disponibilita,modello,statistiche,idAttivita){
     const k='id:'+s.id,p=persone.get(k),d=disponibilita[k]||(p?opsDisponibilitaDefault(fonte,p):{stato:'presente'});
     if(['assente','malattia','non_presentato'].includes(d.stato)||s.assente_giornata||!s.contratto_valido)continue;
     const mansione=p?.attivita.get('a:'+idAttivita);
-    const ore=mansione?(d.stato==='parziale'?Number(d.ore?.[mansione.chiave]??mansione.ore):mansione.ore):0;
+    const extraOF=p&&!p.rinforzo?(d.extraOF||[]).find(x=>x.chiave==='a:'+idAttivita)?.ore||0:0;
+    const ore=extraOF+(mansione?(d.stato==='parziale'?Number(d.ore?.[mansione.chiave]??mansione.ore):mansione.ore):0);
     const esperienza=s.esperienza?.[String(idAttivita)];
     const abilitato=(s.abilitate||[]).some(x=>Number(x)===Number(idAttivita));
     const storico=Number(esperienza?.ore)>=20&&Number(esperienza?.giorni)>=3;
     const campione=Number(s.ore_campione)>=20&&Number(s.giorni_campione)>=5&&!s.voice_ambiguo&&Number(s.produttivita)>0;
     const saldo=s.saldo==null?null:Number(s.saldo);
     const candidato={...s,saldo,oreDisponibili:ore,campione,abilitato,storico,programmato:ore>0};
-    const riducibile=a.delta>.01&&ore>0,aggiungibile=a.delta<-.01&&(abilitato||storico)&&!s.altre_fasce_programmate&&!p?.rinforzo;
+    const riducibile=a.delta>.01&&ore>0,aggiungibile=a.delta<-.01&&(abilitato||storico)&&!s.altre_fasce_programmate&&!p?.rinforzo&&!extraOF;
     if(!riducibile&&!aggiungibile)continue;
     // La produttività sconosciuta non diventa mai una bassa produttività.
     if((usaSaldo&&(saldo==null||!Number.isFinite(saldo)))||(vent&&!campione)){daVerificare.push(candidato);continue;}
@@ -294,6 +303,45 @@ function opsApriRinforzo(i){
       const indice=opsPersone(f).findIndex(x=>x.chiave===k);
       document.querySelectorAll('#ops-content [data-ops-persona]')[indice]?.scrollIntoView({block:'center'});
     }catch(err){msg.textContent='Verifica non riuscita. '+err.message;}finally{btn.disabled=false;}
+  };
+  document.body.append(box);box.showModal();
+}
+
+function opsRiepilogoExtraOF(p,d,i){
+  const attivo=['presente','parziale'].includes(d.stato),extra=d.extraOF||[];
+  const righe=extra.map(a=>'<br><small>+ '+Number(a.ore).toLocaleString('it-IT')+' h · '+opsEscape(a.nome)+'</small>').join('');
+  return '<br><button type="button" class="btn bo bsm" onclick="opsApriOreExtraOF('+i+')" '+(attivo?'':'disabled')+'>+ Ore</button>'+righe+(!attivo&&extra.length?'<br><small>Ore aggiunte escluse per assenza</small>':'');
+}
+function opsApriOreExtraOF(i){
+  const o=OPS_OF,p=opsPersone(o.fonte)[i];
+  if(!p||p.rinforzo)return;
+  const d=o.disponibilita[p.chiave]||opsDisponibilitaDefault(o.fonte,p);
+  if(!['presente','parziale'].includes(d.stato))return;
+  const voci=new Map(p.attivita);
+  for(const a of attivitaProgrammazioneReparto(2)){
+    const chiave=opsChiaveAttivita({id_attivita:a.id_attivita,id_catalogo_programmazione:a.id_catalogo});
+    if(!voci.has(chiave))voci.set(chiave,{chiave,id:a.id_attivita,nome:a.nome});
+  }
+  for(const a of d.extraOF||[])if(!voci.has(a.chiave))voci.set(a.chiave,a);
+  const lista=[...voci.values()],box=document.createElement('dialog');
+  box.style.cssText='width:min(450px,94vw);max-height:88vh;overflow:auto;box-sizing:border-box;border:1px solid #ccd8d4;border-radius:12px;padding:18px;color:inherit';
+  box.innerHTML=`<form>
+    <strong>Ore aggiuntive · ${opsEscape(p.nome)}</strong>
+    <p>Indica solo le ore in più per ogni mansione. Per toglierle, lascia il campo vuoto o inserisci 0.</p>
+    ${lista.map(a=>{
+      const base=p.attivita.get(a.chiave),extra=(d.extraOF||[]).find(x=>x.chiave===a.chiave);
+      return `<label style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0"><span>${opsEscape(a.nome)}${base?'<br><small>'+base.ore.toLocaleString('it-IT')+' h programmate</small>':''}</span><input type="number" class="in" style="width:92px" min="0" max="24" step="0.25" inputmode="decimal" placeholder="0" value="${opsEscape(extra?.ore??'')}"></label>`;
+    }).join('')}
+    <div role="alert"></div><div class="brow" style="position:sticky;bottom:0;background:white;padding:8px 0"><button type="button" class="btn bo">Annulla</button><button type="submit" class="btn bp">Applica</button></div></form>`;
+  box.querySelector('button').onclick=()=>box.close();
+  box.onclose=()=>box.remove();
+  box.querySelector('form').onsubmit=e=>{
+    e.preventDefault();if(OPS_OF!==o)return box.close();
+    const extraOF=[...box.querySelectorAll('input')].map((el,j)=>({chiave:lista[j].chiave,id:lista[j].id,nome:lista[j].nome,ore:Number(el.value)})).filter(a=>a.ore>0);
+    const base=[...p.attivita.values()].reduce((n,a)=>n+Number(d.stato==='parziale'&&d.ore?.[a.chiave]!==''?(d.ore?.[a.chiave]??a.ore):a.ore),0);
+    if(extraOF.length&&base+extraOF.reduce((n,a)=>n+a.ore,0)>24){box.querySelector('[role=alert]').textContent='Il totale supera 24 ore. Controlla le ore aggiunte.';return;}
+    o.disponibilita[p.chiave]={...d,extraOF};o.dirty=true;
+    box.close();disegnaGestioneGiornataOF();
   };
   document.body.append(box);box.showModal();
 }
